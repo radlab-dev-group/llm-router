@@ -5,7 +5,11 @@ web_host: llm-router.local
 replicaCount: 1
 image:
   repository: quay.io/radlab/llm-router
-  tag: "{{ .Chart.AppVersion }}"
+  # Empty by design: values.yaml is not a Go template, so a literal
+  # "{{ .Chart.AppVersion }}" here would be rendered into the Deployment as-is
+  # (ImagePullBackOff on a default install). deployment.yaml falls back to the
+  # chart's appVersion when this is left empty.
+  tag: ""
   pullPolicy: IfNotPresent
 #  args:
 #    - "--debug"
