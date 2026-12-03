@@ -8,6 +8,10 @@ LABEL authors="RadLab"
 LABEL version=$version
 
 ENV LLM_ROUTER_MINIMUM=1
+# Debug mode forces the log level to DEBUG and is really verbose.  Baked in as off so
+# an image started with no environment at all never logs request details; a
+# deployment that wants it passes LLM_ROUTER_IN_DEBUG=1, which overrides this.
+ENV LLM_ROUTER_IN_DEBUG=0
 
 RUN apt-get update && apt-get upgrade -y && apt-get install -y supervisor htop curl htop jq git vim cron gettext && rm -rf /var/lib/apt/lists/*
 

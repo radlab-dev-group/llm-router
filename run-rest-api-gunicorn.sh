@@ -4,8 +4,11 @@ set -e
 
 # ==================================================================================
 # General logging setup
-# Debug mode (dont use on production, is really verbose)
-export LLM_ROUTER_IN_DEBUG=${LLM_ROUTER_IN_DEBUG:-1}
+# Debug mode: really verbose (forces the log level to DEBUG). Off by default so a
+# container started without configuration does not fill its log with request
+# details; the code default (llm_router_api/base/constants.py) is off too.
+# Enable for a single run: LLM_ROUTER_IN_DEBUG=1 ./run-rest-api-gunicorn.sh
+export LLM_ROUTER_IN_DEBUG=${LLM_ROUTER_IN_DEBUG:-0}
 # Verbose mode: logs RAW (unmasked) request params — PII! Dev only, never on production.
 # The server waits a few seconds after printing a warning when it is enabled.
 export LLM_ROUTER_VERBOSE=${LLM_ROUTER_VERBOSE:-0}

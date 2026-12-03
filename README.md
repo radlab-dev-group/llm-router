@@ -376,7 +376,7 @@ endpoints, or request validation.
 
 ## 📦 Docker
 
-Run the container with the default configuration:
+Run the container with the default configuration (logging stays at `INFO`; add `-e LLM_ROUTER_IN_DEBUG=1` for DEBUG-level logs):
 
 ```bash
 docker run -p 5555:8080 quay.io/radlab/llm-router:rc1
@@ -392,7 +392,6 @@ PWD=$(pwd)
 docker run \
   -p 5555:8080 \
   -e LLM_ROUTER_TIMEOUT=500 \
-  -e LLM_ROUTER_IN_DEBUG=1 \
   -e LLM_ROUTER_VERBOSE=0 \
   -e LLM_ROUTER_MINIMUM=1 \
   -e LLM_ROUTER_EP_PREFIX="/api" \
