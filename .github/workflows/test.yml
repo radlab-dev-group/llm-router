@@ -19,3 +19,6 @@ jobs:
 
   lint:
     uses: ./.github/workflows/lint.yml
+
+  version-consistency:
+    uses: ./.github/workflows/version-consistency.yml
