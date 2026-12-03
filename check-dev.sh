@@ -1,4 +1,12 @@
 #!/bin/bash
+#
+# Local mirror of what CI checks. The tools below run unpinned and report
+# everything; CI (`.github/workflows/lint.yml`) instead enforces them as a
+# ratchet over `scripts/lint-baselines.txt`:
+#
+#     bash scripts/lint-gate.sh mypy | pylint | bandit
+#
+# Use `--update <tool>` after paying debt down, never to get a build green.
 
 black .
 
