@@ -411,6 +411,19 @@ docker run \
   quay.io/radlab/llm-router:rc1
 ```
 
+### Building the image yourself
+
+```bash
+docker build -f docker/Dockerfile -t llm-router:local .
+```
+
+The build installs the `api` extra under `requirements.lock` — the fully
+resolved version set for the image's Python 3.14, compiled with
+`bash scripts/generate-lock.sh` — so images built from the same commit are
+reproducible while the published package keeps loose
+[`requirements.txt`](requirements.txt) for its consumers
+([Installation guide](llm_router_api/docs/INSTALLATION.md)).
+
 ### Kubernetes (Helm)
 
 Helm charts for Kubernetes deployment are available in the `helm_charts/` directory.

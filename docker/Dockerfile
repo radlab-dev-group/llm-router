@@ -35,14 +35,17 @@ RUN groupadd -g ${GROUP_ID} llm-router && \
     useradd -m -u ${USER_ID} -g llm-router -d /home/llm-router llm-router && \
     chown -R llm-router:llm-router /srv
 
-# `.[api]` installs the package itself along with the API extra, so the bare
+# `-c requirements.lock` pins every dependency to the version set resolved by
+# scripts/generate-lock.sh, so an image built today and one built next month are
+# the same image; the package metadata (setup.py) stays loose for library
+# consumers.  `.[api]` installs this package along with the API extra, so the bare
 # `pip install .` that used to run in front of it only duplicated the work.  The
 # in-tree build leaves `build/` and `*.egg-info` behind; dropping them in the same
 # layer keeps them out of the image entirely.  The repository lives on a CIFS
 # share, where `COPY` drops the executable bit (and `chmod +x` is refused by the
 # mount), so re-assert it for the CMD.
 RUN pip3 install --no-cache-dir --upgrade pip && \
-    pip3 install --no-cache-dir ".[api]" && \
+    pip3 install --no-cache-dir -c requirements.lock ".[api]" && \
     rm -rf build *.egg-info && \
     chmod +x run-rest-api-gunicorn.sh
 
