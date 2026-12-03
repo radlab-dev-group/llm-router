@@ -391,7 +391,6 @@ PWD=$(pwd)
 
 docker run \
   -p 5555:8080 \
-  -e LLM_ROUTER_TIMEOUT=500 \
   -e LLM_ROUTER_VERBOSE=0 \
   -e LLM_ROUTER_MINIMUM=1 \
   -e LLM_ROUTER_EP_PREFIX="/api" \
@@ -583,7 +582,7 @@ The `resources/llm-router-speakleash/` directory contains ready‑made configs f
 | `resources/configs/models-config.json`             | JSON map of provider → model → default options (e.g., `keep_alive`, `options.num_ctx`).               |
 | `LLM_ROUTER_PROMPTS_DIR`                           | Directory containing prompt templates (`*.prompt`). Sub‑folders are language‑specific (`en/`, `pl/`). |
 | `LLM_ROUTER_DEFAULT_EP_LANGUAGE`                   | Language code used when a prompt does not explicitly specify one.                                     |
-| `LLM_ROUTER_TIMEOUT`                               | Upper bound for any request to an upstream LLM (seconds).                                             |
+| `LLM_ROUTER_TIMEOUT`                               | Gunicorn worker timeout (seconds); `0` (default) disables the worker kill. Streaming-safe because a request is bounded by `LLM_ROUTER_REQUEST_DEADLINE` + `LLM_ROUTER_EXTERNAL_TIMEOUT` and workers recycle via `LLM_ROUTER_SERVER_MAX_REQUESTS`. If enabled, set it above that sum so long generations are never truncated. |
 | `LLM_ROUTER_REQUEST_DEADLINE`                      | Wall‑clock budget for a whole request **including every provider failover** (default: 2 × `LLM_ROUTER_EXTERNAL_TIMEOUT`). Once passed, the router reports the last provider error instead of trying yet another provider; `0` disables it. |
 | `LLM_ROUTER_LOG_FILENAME` / `LLM_ROUTER_LOG_LEVEL` | Logging destinations and verbosity.                                                                   |
 | `LLM_ROUTER_IN_DEBUG`                              | When set, enables DEBUG‑level logs and more verbose error payloads.                                   |

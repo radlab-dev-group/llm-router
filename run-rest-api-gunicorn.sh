@@ -58,6 +58,11 @@ export LLM_ROUTER_SERVER_THREADS_COUNT=${LLM_ROUTER_SERVER_THREADS_COUNT:-16}
 # LLM_ROUTER_SERVER_THREADS_COUNT and serves streaming responses, while
 # gunicorn's own sync default serves one request per worker at a time.
 export LLM_ROUTER_SERVER_WORKER_CLASS=${LLM_ROUTER_SERVER_WORKER_CLASS:-""}
+# Gunicorn worker timeout [s]; 0 (the default) disables the worker kill, which
+# is right for a streaming service: a request is bounded by
+# LLM_ROUTER_REQUEST_DEADLINE + LLM_ROUTER_EXTERNAL_TIMEOUT and a wedged worker
+# is recycled by LLM_ROUTER_SERVER_MAX_REQUESTS. If you enable it, set it above
+# that sum so long generations are never truncated.
 export LLM_ROUTER_TIMEOUT=${LLM_ROUTER_TIMEOUT:-0}
 export LLM_ROUTER_EXTERNAL_TIMEOUT=${LLM_ROUTER_EXTERNAL_TIMEOUT:-300}
 

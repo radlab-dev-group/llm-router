@@ -89,7 +89,15 @@ NO_WARN_PROBE_RETRIES = bool_env_value(
     f"{_DontChangeMe.MAIN_ENV_PREFIX}NO_WARN_PROBE_RETRIES"
 )
 
-# Timeout to llm-router api
+# Gunicorn worker timeout (0 disables the worker kill).
+#
+# A request that runs longer than this makes the arbiter consider the worker
+# stuck and SIGKILL it.  This service streams, so a generation can legitimately
+# run for minutes; the *request* is already bounded by
+# ``REQUEST_DEADLINE_SECONDS`` and the *provider* by ``EXTERNAL_API_TIMEOUT``,
+# and a wedged worker is recycled by ``SERVER_MAX_REQUESTS`` - so 0 (disabled)
+# is the safe default here, not a leak: the bounds above are what keep a hung
+# request from holding a thread forever.
 LLM_ROUTER_API_TIMEOUT = int(
     os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}TIMEOUT", 0)
 )
