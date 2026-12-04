@@ -8,6 +8,12 @@
 #
 # Counted per package, tests excluded, with the repo's own configuration
 # (mypy.ini strict, .pylintrc, [tool.bandit] from pyproject.toml).
+#
+# COVERAGE_TOTAL is the combined-coverage floor (percent, rounded down) checked
+# by scripts/coverage-gate.sh in CI (.github/workflows/coverage.yml): all three
+# suites run in one pytest process and the TOTAL over [tool.coverage.run]
+# sources may not drop below it.  Raise it only after deliberate coverage work
+# - unlike the findings above, this number may only ever go up.
 BANDIT_llm_router_api=10
 BANDIT_llm_router_cli=17
 BANDIT_llm_router_lib=0
@@ -17,3 +23,4 @@ MYPY_llm_router_lib=0
 PYLINT_llm_router_api=10
 PYLINT_llm_router_cli=2
 PYLINT_llm_router_lib=0
+COVERAGE_TOTAL=87

@@ -17,6 +17,9 @@ jobs:
   tests:
     uses: ./.github/workflows/tests.yml
 
+  coverage:
+    uses: ./.github/workflows/coverage.yml
+
   lint:
     uses: ./.github/workflows/lint.yml
 
