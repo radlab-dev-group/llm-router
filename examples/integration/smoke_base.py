@@ -1,5 +1,9 @@
 """
-Base test classes for LLM Router integration tests.
+Smoke-test base class for the manual, live-router integration harness in
+this directory (see ``smoke_llm_router_client.py``).
+
+Not collected by pytest: these scripts are *smoke scripts*, not unit tests -
+they talk to a running router, so they are not part of ``llm_router_lib/tests``.
 """
 
 import abc

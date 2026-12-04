@@ -1,9 +1,23 @@
+"""
+Smoke script: the official OpenAI SDK against a live router (multi-turn history).
+
+Same protocol check as ``openai_response_simple.py`` but passing a prepared
+conversation instead of a single prompt.  Needs a reachable router, so it is a
+smoke script rather than a test.
+
+Usage::
+
+    LLM_API_HOST=http://127.0.0.1:8080 LLM_API_TOKEN=... \
+        python examples/integration/openai_response_history.py
+"""
+
+import os
+
 from openai import OpenAI
 
 client = OpenAI(
-    # base_url='http://192.168.100.70:11434/v1/',
-    base_url="http://192.168.100.65:8080",
-    api_key="ollama",
+    base_url=os.getenv("LLM_API_HOST", "http://127.0.0.1:8080"),
+    api_key=os.getenv("LLM_API_TOKEN", "ollama"),
 )
 
 conversation = [

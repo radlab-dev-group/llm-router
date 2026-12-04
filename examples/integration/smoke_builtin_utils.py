@@ -1,3 +1,10 @@
+"""
+Smoke scripts for the utility endpoints (polarity, translation, simplification,
+question generation, labelling).
+
+Used by ``smoke_llm_router_client.py``.  Not collected by pytest.
+"""
+
 from llm_router_lib.data_models.builtin_utils import (
     Polarity3cModel,
     TranslateModel,
@@ -6,7 +13,7 @@ from llm_router_lib.data_models.builtin_utils import (
     GenerateLabelModel,
 )
 
-from llm_router_lib.tests.base import BaseEndpointTest
+from smoke_base import BaseEndpointTest
 
 
 class Polarity3cModelTest(BaseEndpointTest):

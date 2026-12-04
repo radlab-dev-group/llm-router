@@ -14,6 +14,8 @@ router by simply switching the host.
 - **[OpenAI SDK](openai_example.py)** – Direct integration with the OpenAI Python SDK
 - **[LiteLLM](litellm_example.py)** – Integration with LiteLLM
 - **[Haystack](haystack_example.py)** – Integration with Haystack
+- **[Integration smoke scripts](integration/README.md)** – Manual end‑to‑end checks against a live router: sync/async
+  `LLMRouterClient` harnesses and OpenAI Responses protocol probes. Not tests – nothing here is collected by pytest.
 
 ## Core Principle
 
@@ -47,6 +49,10 @@ python examples/litellm_example.py
 
 # Haystack
 python examples/haystack_example.py
+
+# Integration smoke scripts (need a running router)
+LLM_API_HOST=http://127.0.0.1:8080 LLM_API_TOKEN=... \
+    python examples/integration/smoke_llm_router_client.py
 ```
 
 ---

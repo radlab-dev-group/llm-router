@@ -320,7 +320,7 @@ The change is **source‑breaking** for code that treated the return value as a 
 | `client.models()` → `List[str]`     | `client.models()` → `ModelsListResponse`          | use `.ids` for the old list |
 
 If you still need a `dict`, call `model_dump()` on the result. The integration helper
-`llm_router_lib/tests/llm_router_client.py` already does this automatically before
+`examples/integration/smoke_llm_router_client.py` already does this automatically before
 `json.dumps(...)`.
 
 ---
@@ -349,7 +349,7 @@ When a new router endpoint is added, mirror the pattern:
   rather than dict equality.
 * Models validate both the canonical `{"response": …, "generation_time": …}` body and a partial
   `{"status": true, "response": …}` body.
-* `llm_router_lib/tests/llm_router_client.py` serialises model results with
+* `examples/integration/smoke_llm_router_client.py` serialises model results with
   `model_dump()` before printing JSON.
 
 ---

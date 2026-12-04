@@ -1,14 +1,28 @@
+"""
+Manual end-to-end smoke run of :class:`LLMRouterClient` against a live router.
+
+Walks the endpoints registered in :func:`prepare_tests` and prints every
+request payload and response, so a deployed router can be checked by eye.
+This is a *smoke script*, not a unit test: it needs a reachable router and is
+therefore never collected by pytest.
+
+Usage (``pip install -e .`` first)::
+
+    LLM_API_HOST=http://127.0.0.1:8080 LLM_API_TOKEN=... \
+        python examples/integration/smoke_llm_router_client.py
+"""
+
 import os
 import json
 
 from llm_router_lib import LLMRouterClient
-from llm_router_lib.tests.builtin_conversation import (
+from smoke_builtin_conversation import (
     ConversationWithModelTest,
     ExtendedConversationWithModelTest,
     GenerativeAnswerModelTest,
 )
-from llm_router_lib.tests.builtin_health import PingTest, VersionTest
-from llm_router_lib.tests.builtin_utils import (
+from smoke_builtin_health import PingTest, VersionTest
+from smoke_builtin_utils import (
     TranslateModelTest,
     SimplifyTextModelTest,
     GenerateQuestionsModelTest,
@@ -42,7 +56,7 @@ def prepare_tests(client: LLMRouterClient):
 
 
 def main():
-    api_host = os.getenv("LLM_API_HOST", "http://192.168.100.65:8080")
+    api_host = os.getenv("LLM_API_HOST", "http://127.0.0.1:8080")
     token = os.getenv("LLM_API_TOKEN", "")
 
     client = LLMRouterClient(api=api_host, token=token, timeout=180)
