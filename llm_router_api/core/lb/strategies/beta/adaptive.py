@@ -1,11 +1,25 @@
-from typing import Dict, List, Optional
+import logging
+import time
+from typing import Any, Dict, List, Optional
 
 from llm_router_api.core.lb.strategies.weighted import DynamicWeightedStrategy
+
+logger = logging.getLogger(__name__)
 
 
 class AdaptiveStrategy(DynamicWeightedStrategy):
     """
     Adaptacyjna strategia równoważenia obciążenia.
+
+    .. warning::
+       **STATUS: EXPERYMENTALNY (beta) — nie do użycia na produkcji.**
+       Moduł nie jest zarejestrowany w fabryce strategii
+       (:mod:`llm_router_api.core.lb.strategies`) i nie da się go wybrać
+       przez ``LLM_ROUTER_BALANCE_STRATEGY``; korzystają z niego wyłącznie
+       jego własne testy jednostkowe. Współczynnik uczenia, kary i metryki
+       nie były kalibrowane na ruchu produkcyjnym, a ``_persist_snapshot``
+       jest świadomym placeholderem (parametry giną wraz z procesem).
+
     - Dziedziczy po DynamicWeightedStrategy (dynamiczne wagi + historia interwałów).
     - Uczy się online, aby minimalizować interwały między kolejnymi wyborami providera,
       z silną karą za "fail" (interwał < 0.5s) i za pogorszenie (bad_turn).
@@ -15,7 +29,7 @@ class AdaptiveStrategy(DynamicWeightedStrategy):
     def __init__(
         self,
         models_config_path: str,
-        initial_providers: Optional[List[Dict]] = None,
+        initial_providers: Optional[List[Dict[str, Any]]] = None,
         history_size: int = 10_000,
         learning_rate: float = 0.1,
         temperature: float = 1.0,
@@ -140,7 +154,12 @@ class AdaptiveStrategy(DynamicWeightedStrategy):
                 probs = [p / total for p in adjusted]
         return probs
 
-    def get_provider(self, model_name: str, providers: List[Dict]) -> Dict:
+    def get_provider(
+        self,
+        model_name: str,
+        providers: List[Dict[str, Any]],
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """
         - Oblicza cechy i logity dla aktualnych providerów.
         - Mapuje na prawdopodobieństwa (softmax z temperaturą i p_min).
@@ -154,7 +173,7 @@ class AdaptiveStrategy(DynamicWeightedStrategy):
         if not providers:
             raise ValueError(f"No providers configured for model '{model_name}'")
 
-        now = __import__("time").time()
+        now = time.time()
 
         # 1) Wyznacz logity z modelu liniowego (ujemny koszt => wyższy logit)
         keys = [self._provider_key(cfg) for cfg in providers]
@@ -176,12 +195,12 @@ class AdaptiveStrategy(DynamicWeightedStrategy):
             self.set_weight_by_key(key, p)
 
         # 3) Wybór providera wykorzystujący zaktualizowane wagi
-        chosen_cfg = super().get_provider(model_name, providers)
+        chosen_cfg = super().get_provider(model_name, providers, options)
 
         # 4) Rejestracja interwału (DynamicWeightedStrategy zapisze historię)
         #    oraz aktualizacja EMA metryk + nauka na podstawie poprzedniego interwału
         key = self._provider_key(chosen_cfg)
-        now2 = __import__("time").time()
+        now2 = time.time()
         self._on_after_choice(key, now2)
 
         # Persistencja okresowa (opcjonalna: tu tylko znacznik czasu i hook)
@@ -256,28 +275,33 @@ class AdaptiveStrategy(DynamicWeightedStrategy):
                 theta[i] = val - grad_scale * x[i]
             self._theta[key] = theta
 
-            # opcjonalne logowanie
+            # opcjonalne logowanie decyzji (wyłączone domyślnie)
             if self._enable_decision_logging:
-                try:
-                    # Minimalny, bezpieczny log na stdout; w praktyce można dodać logger
-                    print(
-                        f"[AB] key={key} interval={interval:.3f} fail={fail_flag:.0f} "
-                        f"bad_turn={bad_turn:.0f} target={target_cost:.3f} "
-                        f"pred={pred:.3f} err={error:.3f}"
-                    )
-                except Exception:
-                    pass
+                logger.info(
+                    "[AB] key=%s interval=%.3f fail=%.0f bad_turn=%.0f "
+                    "target=%.3f pred=%.3f err=%.3f",
+                    key,
+                    interval,
+                    fail_flag,
+                    bad_turn,
+                    target_cost,
+                    pred,
+                    error,
+                )
 
     def _persist_snapshot(self) -> None:
         """
-        Hook: w realnej implementacji zapisz snapshot parametrów do pliku.
-        Przechowywane: theta, ema metryki, logits_ema, konfiguracja hiperparametrów.
-        Tu pozostawione jako placeholder, aby nie ingerować w I/O bez wyraźnej prośby.
+        Placeholder trwałego zapisu stanu (theta, EMA, logits_ema).
+
+        Świadomie niezaimplementowany: stan uczenia trwa wraz z procesem.
+        Przed wyprowadzeniem strategii z beta pełny stan nadaje się już do
+        serializacji przez ``export_state``/``import_state`` — snapshot do
+        pliku to jedynie ich otoczka I/O, której nie ma po co pisać, dopóki
+        nie ma decyzji o formacie i lokalizacji magazynu.
         """
-        # Placeholder: można zaimplementować zapis do JSON/YAML w osobnym zadaniu.
         return
 
-    def export_state(self) -> Dict:
+    def export_state(self) -> Dict[str, Any]:
         """
         Eksport stanu do serializacji.
         """
@@ -300,7 +324,7 @@ class AdaptiveStrategy(DynamicWeightedStrategy):
             "ema_alpha_trend": self._ema_alpha_trend,
         }
 
-    def import_state(self, state: Dict) -> None:
+    def import_state(self, state: Dict[str, Any]) -> None:
         """
         Import stanu z serializacji.
         """
