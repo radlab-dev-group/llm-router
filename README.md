@@ -624,8 +624,13 @@ The `resources/llm-router-speakleash/` directory contains ready‑made configs f
 
 ## 🔧 Development
 
-- **Python** 3.10+ (project is tested on 3.10.6)
+- **Python** 3.10 – 3.14. CI runs the `api`, `lib` and `cli` suites across all five interpreters; 3.14 gates the
+  branch, the older ones report until each has been seen green.
 - All dependencies are listed in `requirements.txt`. Install them inside the virtualenv.
+- **CI/CD** — what runs on a pull request and on a release tag, the ratcheted quality gates (formatting,
+  mypy / pylint / bandit, coverage floor, version consistency), the secrets a release needs and how to reproduce
+  everything locally with `bash check-dev.sh`:
+  ➡️ **[CI/CD documentation](docs/CI.md)**
 - To add a new provider, create a class in `llm_router_api/core/api_types` that implements the `BaseProvider` interface
   and register it in `llm_router_api/register/__init__.py`.
 
