@@ -108,9 +108,7 @@ class TestOpenAIResponseHandlerConverters:
             prompt_eval_count=3,
             eval_count=4,
         )
-        out = openai_ep.OpenAIResponseHandler._convert_response(
-            _FakeResponse(body)
-        )
+        out = openai_ep.OpenAIResponseHandler._convert_response(_FakeResponse(body))
         # the "message" branch (Ollama converter) is taken, not Anthropic
         assert out["object"] == "chat.completion"
         assert out["choices"][0]["message"]["content"] == "Cześć!"
@@ -119,9 +117,7 @@ class TestOpenAIResponseHandlerConverters:
 
     def test_unknown_shape_passes_through(self):
         body = {"foo": "bar"}
-        out = openai_ep.OpenAIResponseHandler._convert_response(
-            _FakeResponse(body)
-        )
+        out = openai_ep.OpenAIResponseHandler._convert_response(_FakeResponse(body))
         assert out is body
 
 
