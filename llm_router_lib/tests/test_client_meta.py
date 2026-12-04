@@ -23,7 +23,7 @@ from llm_router_lib import (
     LLMRouterClient,
     LLMRouterError,
     RateLimitError,
-    ValidationError,
+    PayloadValidationError,
 )
 from llm_router_lib.client import LLMRouterClient as _Client
 from llm_router_lib.core import constants as core_const
@@ -180,7 +180,7 @@ def test_exception_hierarchy() -> None:
     assert issubclass(LLMRouterError, Exception)
     assert issubclass(AuthenticationError, LLMRouterError)
     assert issubclass(RateLimitError, LLMRouterError)
-    assert issubclass(ValidationError, LLMRouterError)
+    assert issubclass(PayloadValidationError, LLMRouterError)
     assert issubclass(NoArgsAndNoPayloadError, LLMRouterError)
 
 
@@ -188,11 +188,28 @@ def test_base_exception_catches_all_specific_errors() -> None:
     for exc_cls in (
         AuthenticationError,
         RateLimitError,
-        ValidationError,
+        PayloadValidationError,
         NoArgsAndNoPayloadError,
     ):
         with pytest.raises(LLMRouterError):
             raise exc_cls("boom")
+
+
+def test_validation_error_alias_is_the_same_class() -> None:
+    """``ValidationError`` survives only as an alias of the renamed class.
+
+    The old name collided with ``pydantic.ValidationError``; both names must
+    keep naming one class so ``except`` clauses written against either work,
+    and the alias must not have drifted to the pydantic one.
+    """
+    import pydantic
+
+    from llm_router_lib import ValidationError as legacy
+    from llm_router_lib.exceptions import ValidationError as legacy_module_level
+
+    assert legacy is PayloadValidationError
+    assert legacy_module_level is PayloadValidationError
+    assert legacy is not pydantic.ValidationError
 
 
 def test_package_exports() -> None:
@@ -202,6 +219,8 @@ def test_package_exports() -> None:
         "LLMRouterError",
         "AuthenticationError",
         "RateLimitError",
+        "PayloadValidationError",
+        # Deprecated alias, still exported on purpose.
         "ValidationError",
     }
     assert set(llm_router_lib.__all__) == expected

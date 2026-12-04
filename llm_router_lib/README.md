@@ -211,9 +211,14 @@ the following exceptions (defined in `exceptions.py`):
 - `LLMRouterError` – base class for all library‑specific errors.
 - `AuthenticationError` – HTTP 401/403 (invalid or missing token).
 - `RateLimitError` – HTTP 429 (too many requests).
-- `ValidationError` – HTTP 400 (malformed payload).
+- `PayloadValidationError` – HTTP 400 (malformed payload).
 - `NoArgsAndNoPayloadError` – client‑side validation: raised when a generation method is called without `payload` and
   without enough named arguments.
+
+> **Naming.** This exception used to be called `ValidationError`, which collides with `pydantic.ValidationError` — a real
+> hazard in modules importing both, where `except ValidationError` silently catches the wrong one. The old name is still
+> exported as an alias of `PayloadValidationError` so existing code keeps working, but new code should use
+> `PayloadValidationError`.
 
 ### Query rewriting and cited RAG answers
 

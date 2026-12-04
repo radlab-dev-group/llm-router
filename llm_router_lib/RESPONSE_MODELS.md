@@ -19,7 +19,7 @@ Concretely, the typing is there to do three things:
 - **Fix the contract in one place.** `response.py` is the single definition of what each endpoint returns. Change the
   router → change the model → type checkers and tests flag every consumer that still relied on the old shape.
 - **Validate at the boundary.** Pydantic checks the body as it comes in, so a malformed or partial response fails there
-  with a `ValidationError` instead of as a `KeyError` a few frames deep in your code.
+  with a `pydantic.ValidationError` instead of as a `KeyError` a few frames deep in your code.
 - **Expose static types.** Because the return annotation is a class rather than
   `Dict[str, Any]`, `mypy` and IDEs can resolve `resp.response[0].translated`. The model also exports a JSON Schema via
   `model_json_schema()` for docs, codegen, or contract tests.
