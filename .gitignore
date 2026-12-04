@@ -232,3 +232,7 @@ index.faiss
 # personal variants of the operator scripts (never committed)
 /run-*-pk.sh
 /scripts/plugins/agentic_knowledge/run-*-pk.sh
+
+# Helm: downloaded sub-chart tarballs (``helm dependency update``);
+# Chart.lock (the resolved versions) IS committed.
+helm_charts/*/charts/

@@ -425,7 +425,39 @@ reproducible while the published package keeps loose
 
 ### Kubernetes (Helm)
 
-Helm charts for Kubernetes deployment are available in the `helm_charts/` directory.
+Deploy with the chart in `helm_charts/llm-router/` (Helm 3.x, Kubernetes
+1.19+; the full reference is [`helm_charts/README.md`](helm_charts/README.md)):
+
+```bash
+# Fetch the Redis sub-chart dependency (once per checkout; the tgz is not committed)
+helm dependency update helm_charts/llm-router
+
+# Render first and eyeball the manifest, then install
+helm template llm-router helm_charts/llm-router | less
+helm upgrade --install llm-router helm_charts/llm-router \
+  --namespace llm-router --create-namespace
+```
+
+Defaults: image `quay.io/radlab/llm-router` tagged with the chart's
+`appVersion` (override with `image.tag`), one replica behind a `ClusterIP`
+Service on port 8080, running as the image's non-root user with CPU/memory
+requests, readiness and liveness probes on `/`, plus a Redis instance from
+the bundled sub-chart (`--set redis.enabled=false` for an external one, then
+point `LLM_ROUTER_REDIS_HOST`/`LLM_ROUTER_REDIS_PORT`/`LLM_ROUTER_REDIS_PASSWORD`
+at it via `config:`).
+
+Runtime environment variables go in the `config:` map — every entry becomes
+one env var, e.g. `--set config.LLM_ROUTER_LOG_LEVEL=DEBUG`. The model
+routing table is `helm_charts/llm-router/files/models-config.json`, shipped
+as a ConfigMap and mounted over the image's copy, so providers can be
+changed without rebuilding the image. Ingress is off by default:
+
+```bash
+helm upgrade --install llm-router helm_charts/llm-router \
+  --namespace llm-router \
+  --set ingress.enabled=true \
+  --set 'ingress.hosts[0].host=llm-router.example.com'
+```
 
 ---
 
