@@ -108,6 +108,26 @@ custom launch-script example (server type, timeouts, balance strategy, Redis,
 models config mount, …), and
 [ENV_DEFINITIONS.md](ENV_DEFINITIONS.md) for the complete variable reference.
 
+### Building the image from source
+
+```shell
+docker build -f docker/Dockerfile -t llm-router:local .
+```
+
+The image installs the `api` extra with `-c requirements.lock`, a fully resolved
+version set compiled by pip-compile **inside the image's own interpreter**
+(Python 3.14), so two builds from the same commit get the same dependency
+versions:
+
+```shell
+bash scripts/generate-lock.sh   # needs Docker; rewrites requirements.lock
+```
+
+Regenerate the lock when a dependency needs updating, then rebuild and run the
+test suite. The published package keeps loose requirements (`requirements.txt`)
+on purpose — an exact pin there would conflict with whatever a consumer of the
+library already has installed.
+
 ### Kubernetes (Helm)
 
 Helm charts for Kubernetes deployment are available in the

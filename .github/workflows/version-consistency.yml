@@ -1,0 +1,25 @@
+name: _Version Consistency
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The version has one source of truth (`.version`, read by `setup.py` for the
+# PyPI release and `run-docker.sh` for the image tag).  On tag pushes the git
+# tag, the `.version` file and the Helm `appVersion` must all agree; on
+# branch/PR runs the tag-less sources are compared with each other, so an
+# in-flight version bump that is not tagged yet never blocks a PR.
+jobs:
+  version-consistency:
+    name: Version consistency (.version / tag / Helm appVersion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check version sources
+        run: bash scripts/version-consistency.sh

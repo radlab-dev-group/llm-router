@@ -1,0 +1,19 @@
+# Static-analysis baselines, checked by scripts/lint-gate.sh in CI
+# (.github/workflows/lint.yml).  The numbers are a ratchet, not a target:
+# a package may only ever report *fewer* findings than the entry below allows,
+# so every new violation fails the build and the existing debt shrinks over
+# time.  Lower an entry (never raise it) after cleaning a package up:
+#
+#     bash scripts/lint-gate.sh --update <tool>
+#
+# Counted per package, tests excluded, with the repo's own configuration
+# (mypy.ini strict, .pylintrc, [tool.bandit] from pyproject.toml).
+BANDIT_llm_router_api=10
+BANDIT_llm_router_cli=17
+BANDIT_llm_router_lib=0
+MYPY_llm_router_api=580
+MYPY_llm_router_cli=99
+MYPY_llm_router_lib=0
+PYLINT_llm_router_api=10
+PYLINT_llm_router_cli=2
+PYLINT_llm_router_lib=0

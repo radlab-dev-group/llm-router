@@ -7,14 +7,16 @@ on:
 permissions:
   contents: read
 
-env:
-  PYTHON_VERSION: "3.14"
-
 jobs:
   tests:
-    name: Tests (${{ matrix.suite.name }})
+    name: Tests (py${{ matrix.python.version }}, ${{ matrix.suite.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # `setup.py` promises Python >= 3.10 while every job here used to run on the
+    # release interpreter alone, so nothing checked that promise. The older
+    # interpreters now report without gating the branch: set `gating: true` for
+    # a version once it has been green, and it becomes a hard requirement.
+    continue-on-error: ${{ ! matrix.python.gating }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,15 +27,26 @@ jobs:
             path: llm_router_lib/tests
           - name: cli
             path: llm_router_cli/tests
+        python:
+          - version: "3.10"
+            gating: false
+          - version: "3.11"
+            gating: false
+          - version: "3.12"
+            gating: false
+          - version: "3.13"
+            gating: false
+          - version: "3.14"
+            gating: true
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python ${{ matrix.python.version }}
         uses: actions/setup-python@v5
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python.version }}
           cache: pip
           cache-dependency-path: |
             setup.py

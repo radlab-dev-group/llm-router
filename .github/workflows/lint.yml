@@ -38,3 +38,38 @@ jobs:
       - name: Check formatting
         if: inputs.run-formatter
         run: black --check --diff .
+
+  # mypy / pylint / bandit, configured in this repo for a long time and never
+  # run.  The code is too far behind for a hard gate, so each package carries a
+  # baseline in `scripts/lint-baselines.txt` and only *additional* findings fail
+  # the build - see `scripts/lint-gate.sh`.
+  static-analysis:
+    name: ${{ matrix.tool }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [mypy, pylint, bandit]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            setup.py
+            requirements.txt
+            requirements-auth.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[api]" -r requirements-auth.txt -r requirements-dev.txt
+
+      - name: Ratchet (${{ matrix.tool }})
+        run: bash scripts/lint-gate.sh ${{ matrix.tool }}

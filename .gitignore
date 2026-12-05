@@ -210,6 +210,11 @@ __marimo__/
 # Local configuration
 *-pkedzia.json*
 __gpg/
+
+# Transient inputs of scripts/generate-lock.sh (removed by its trap; ignored
+# in case a run is interrupted)
+.lock-input.tmp.in
+.lock-body.tmp.txt
 resources/keys/
 local-https/
 /logs/prometheus_multiproc/gauge_all_3054639.db

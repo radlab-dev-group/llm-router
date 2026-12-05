@@ -11,6 +11,7 @@ tolerance), even though no single worker sees all of the traffic itself.
 import math
 from typing import Any, Dict, List
 
+import fakeredis
 import pytest
 
 from llm_router_api.core.lb.lb_counters import LbCounters
@@ -22,38 +23,24 @@ from llm_router_api.core.lb.strategies.weighted import (
 
 
 # ---------------------------------------------------------------------------
-# Minimal FakeRedis supporting the commands LbCounters uses
+# FakeRedis: a ``fakeredis`` client (``lupa`` executes the real pick-least-used
+# Lua script, so these tests exercise the same code path as production) with a
+# switch that makes it behave as a downed server for the fallback tests.
 # ---------------------------------------------------------------------------
 class FakeRedis:
     def __init__(self) -> None:
-        self._hash: Dict[str, Dict[str, int]] = {}
-        self._incr: Dict[str, int] = {}
-        self._expired: set = set()
+        self._client = fakeredis.FakeStrictRedis(decode_responses=True)
         self._fail = False
 
-    def hgetall(self, key: str) -> Dict[str, str]:
-        if self._fail:
-            raise RuntimeError("redis down")
-        if key in self._expired:
-            return {}
-        return {k: str(v) for k, v in self._hash.get(key, {}).items()}
+    def __getattr__(self, name: str):
+        attr = getattr(self._client, name)
 
-    def hincrby(self, key: str, field: str, amount: int = 1) -> int:
-        if self._fail:
-            raise RuntimeError("redis down")
-        h = self._hash.setdefault(key, {})
-        h[field] = h.get(field, 0) + amount
-        return h[field]
+        def proxy(*args: Any, **kwargs: Any) -> Any:
+            if self._fail:
+                raise RuntimeError("redis down")
+            return attr(*args, **kwargs)
 
-    def incr(self, key: str) -> int:
-        if self._fail:
-            raise RuntimeError("redis down")
-        v = self._incr.get(key, 0) + 1
-        self._incr[key] = v
-        return v
-
-    def expire(self, key: str, seconds: int) -> bool:
-        return True
+        return proxy
 
 
 class _Config:
@@ -155,10 +142,18 @@ class TestBalancedGlobal:
 
         n = 3000
         counts = {name: 0 for name in names}
+        first_picks = []
         for i in range(n):
             worker = worker1 if i % 2 == 0 else worker2
             chosen = worker.get_provider("m1", providers)
             counts[chosen["id"]] += 1
+            if i < len(names):
+                first_picks.append(chosen["id"])
+
+        # The two workers must be reading and incrementing the *same* counters:
+        # the first |names| picks (one per provider) come out in configuration
+        # order, something per-worker in-memory state could never do.
+        assert first_picks == names, first_picks
 
         # Even split across 3 providers → ~1/3 each, tight tolerance.
         expected = {name: 1 / 3 for name in names}

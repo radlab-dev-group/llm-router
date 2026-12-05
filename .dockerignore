@@ -1,0 +1,74 @@
+# Build context filter for docker/Dockerfile (`COPY . /srv/llm-router`).
+# Without it the image carried the whole repository - .git, the three test
+# suites, examples, logs and tool caches - which bloated every layer and
+# invalidated the build cache on any non-code change.
+#
+# Keep out of this file what the image really needs:
+#   .version                 read at runtime by the /version endpoint
+#                            (llm_router_api/endpoints/builtin/builtin_utils.py)
+#   README.md, .version,
+#   requirements*.txt        read by setup.py while building the package
+#   pyproject.toml, setup.py build backend and metadata
+#   resources/               prompts and models-config defaults
+#   run-rest-api-gunicorn.sh the container CMD
+
+# Version control and CI definitions
+.git
+.gitignore
+.github
+
+# Editor / agent state
+.idea
+.vscode
+.claude
+.agents
+.codex
+.aws
+.plans
+
+# Python environments, caches, coverage
+.venv
+.venv-*
+venv
+venv-*
+__pycache__
+*.py[cod]
+*.egg-info
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage
+coverage.xml
+
+# Tests, examples and prose docs are not shipped in the image
+**/tests
+examples
+CHANGELOG.md
+**/docs
+
+# Development-only configuration and helper scripts
+requirements-dev.txt
+check-dev.sh
+scripts
+tox.ini
+mypy.ini
+.pylintrc
+.bandit
+run-docker.sh
+run-rest-api-gunicorn-pk.sh
+run-rest-api-gunicorn-helpi.sh
+
+# GPG key material (private key of the audit-log signer) is generated locally by
+# scripts/gen_and_export_gpg.sh and is never part of the image
+__gpg
+*.asc
+
+
+# Build artefacts and local runtime files
+build
+dist
+logs
+*.log
+*.log.[0-9]
+helm_charts
+docker

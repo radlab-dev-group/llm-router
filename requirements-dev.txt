@@ -1,19 +1,12 @@
-## Lint / type-check tools (pinned for reproducible CI)
-#flake8==7.1.1
-#pylint==3.2.7
-#mypy==1.10.1
-#bandit[toml]==1.7.9
-### type stubs for setuptools (type-checking only, not a runtime dep)
-#types-setuptools>=68.0.0
-#
-### Test runner + test-only runtime deps
-#pytest==8.2.2
-#pytest-asyncio==1.4.0
-#openai==1.109.1
-#nest_asyncio==1.6.0
+## Development, CI and test dependencies: `pip install -r requirements-dev.txt`.
+##
+## Not part of the published package and not installed in the Docker image.
+## Versions are resolved fresh on every CI run (only `black` carries a lower
+## bound, because its formatting output is what the repository is formatted
+## with); the static-analysis gate in scripts/lint-gate.sh is what keeps a new
+## tool release from silently changing what "passing" means.
 
-
-## Lint / type-check tools (pinned for reproducible CI)
+## Lint / type-check tools
 black>=26.10.1
 flake8
 pylint
@@ -22,6 +15,9 @@ bandit[toml]
 ## type stubs (type-checking only, not a runtime dep)
 types-setuptools
 types-tqdm
+# `requests` ships no py.typed marker; without stubs mypy reports every import
+# of it (llm_router_lib/utils/http.py) as an untyped import.
+types-requests
 ## Test runner + test-only runtime deps
 pytest
 pytest-cov

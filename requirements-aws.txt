@@ -7,5 +7,4 @@
 ## `access_key_id`/`secret_access_key` in `provider_options` need nothing here:
 ## request signing (SigV4), the Converse translation and the event-stream
 ## decoder are implemented with the Python standard library only.
-#boto3==1.43.0
 boto3

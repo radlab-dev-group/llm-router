@@ -17,7 +17,9 @@ Move the counters into **Redis** (the same infrastructure the auth
 rate‑limiter already uses) so every worker reads and updates the *same*
 counters:
 
-* ``balanced``  – atomic "read all provider counts, increment the minimum".
+* ``balanced``  – one Redis Lua script reads every provider's counter and
+  increments the smallest one, so two workers cannot read the same minimum and
+  both hand the request to the same provider (see ``_PICK_LEAST_USED_LUA``).
 * ``weighted``  – a single global selection sequence (atomic ``INCR``) drives
   the deterministic CDF walk, so the offset is identical in every worker.
 
@@ -38,6 +40,46 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 
+# Pick the least-used provider *and* book the use in a single round-trip.
+#
+#   KEYS[1]   the model's counter hash
+#   ARGV[1]   TTL in seconds for that hash; 0 leaves the expiry untouched
+#   ARGV[2:]  provider keys in the caller's order; among the providers tied at
+#             the minimum the first one wins, which keeps selection
+#             deterministic (and matches the in-memory fallback)
+#
+# Reading and writing here rather than in Python is the whole point: ``HGETALL``
+# followed by ``HINCRBY`` from two workers could both observe the same minimum
+# and pick the same provider, skewing the balance the strategy exists to
+# provide.
+_PICK_LEAST_USED_LUA = """
+    local counters  = KEYS[1]
+    local ttl       = tonumber(ARGV[1])
+
+    local best      = nil
+    local best_used = 0
+    for i = 2, #ARGV do
+        local provider = ARGV[i]
+        local raw      = redis.call('hget', counters, provider)
+        local used     = raw and tonumber(raw) or 0
+        if best == nil or used < best_used then
+            best, best_used = provider, used
+        end
+    end
+
+    -- No candidates: nothing to book. `false` reaches the client as a nil reply.
+    if best == nil then
+        return false
+    end
+
+    redis.call('hincrby', counters, best, 1)
+    if ttl and ttl > 0 then
+        redis.call('expire', counters, ttl)
+    end
+    return best
+"""
+
+
 class LbCounters:
     """
     Worker‑global usage counters backed by Redis (with in‑memory fallback).
@@ -45,9 +87,10 @@ class LbCounters:
     Parameters
     ----------
     redis_client : Optional[Any]
-        A Redis client (or a compatible fake) exposing ``hincrby``,
-        ``hgetall`` and ``incr``.  When ``None`` (or when a Redis command
-        raises) all operations degrade to a process‑local counter.
+        A Redis client (or a compatible fake) that can run Lua scripts
+        (``register_script`` / ``eval``) and ``incr``.  When ``None``, when the
+        client cannot run scripts, or when a command raises, all operations
+        degrade to a process‑local counter.
     key_prefix : str, optional
         Prefix for the Redis keys (default ``"llm-router:lb"``).
     ttl : int, optional
@@ -66,6 +109,9 @@ class LbCounters:
         self._prefix = key_prefix
         self._ttl = ttl
         self._log = lb_logger or logging.getLogger(__name__)
+        # EVALSHA-ready script, registered on first use (kept untyped so any
+        # Redis client - including the fakes used in tests - can be injected).
+        self._pick_script: Optional[Any] = None
         # In-memory fallback (used when Redis is absent or errors).
         self._mem: Dict[str, Dict[str, int]] = {}
         self._mem_seq: Dict[str, int] = {}
@@ -87,13 +133,28 @@ class LbCounters:
                 pass
 
     # -- balanced: atomic pick-least-and-increment --------------------------
+    def _get_pick_script(self) -> Any:
+        """
+        Return the EVALSHA-ready pick-least-used script, registering it once.
+        """
+        if self._pick_script is None:
+            # Called only from the `self._redis is not None` branch; the
+            # guard keeps the type checker honest.
+            if self._redis is None:
+                raise RuntimeError("no Redis client to register the script on")
+            self._pick_script = self._redis.register_script(_PICK_LEAST_USED_LUA)
+        return self._pick_script
+
     def pick_least_used(self, model_name: str, keys: List[str]) -> Optional[str]:
         """
         Atomically increment the counter of the *least used* provider and
         return that provider's key.
 
-        If no provider has been used yet the first key is returned (and
-        incremented).  Returns ``None`` only when *keys* is empty.
+        The read and the increment run as one Redis Lua script, so concurrent
+        workers cannot both observe the same minimum and select the same
+        provider.  Among providers tied at the minimum the first in *keys*
+        wins, so a fresh model starts on the first configured provider.
+        Returns ``None`` only when *keys* is empty.
         """
         if not keys:
             return None
@@ -101,26 +162,19 @@ class LbCounters:
         # -- Redis path -----------------------------------------------------
         if self._redis is not None:
             try:
-                key = self._model_key(model_name)
-                raw = self._redis.hgetall(key) or {}
+                chosen = self._get_pick_script()(
+                    keys=[self._model_key(model_name)],
+                    args=[self._ttl, *keys],
+                )
                 # decode bytes -> str (when decode_responses is disabled)
-                counts: Dict[str, int] = {}
-                for field, val in raw.items():
-                    if isinstance(field, bytes):
-                        field = field.decode("utf-8")
-                    counts[field] = int(val)
-                best = None
-                best_val = None
-                for k in keys:
-                    v = counts.get(k, 0)
-                    if best is None or v < best_val:
-                        best, best_val = k, v
-                self._redis.hincrby(key, best, 1)
-                self._apply_ttl(key)
-                return best
+                if isinstance(chosen, bytes):
+                    chosen = chosen.decode("utf-8")
+                if isinstance(chosen, str) and chosen:
+                    return chosen
             except Exception as exc:  # noqa: BLE001 - fall back to memory
-                # intentional: Redis hiccup must never break routing; the
-                # in-memory counter takes over for this call.
+                # intentional: a Redis hiccup (or a client that cannot run Lua)
+                # must never break routing; the in-memory counter takes over
+                # for this call.
                 if self._log:
                     self._log.debug(
                         "LbCounters.pick_least_used Redis error (%s); "
