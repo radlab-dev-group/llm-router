@@ -1,0 +1,411 @@
+"""
+Tests for :mod:`llm_router_api.core.usage` — the per-key ledger and the
+reporter that feeds it (and Prometheus).
+
+Two backends are covered: the in-memory one (no Redis configured) and the
+Redis one, driven by a fake that mimics ``pipeline`` / ``hincrby`` /
+``hgetall`` / ``scan_iter``.  A Redis that raises mid-flight has to degrade to
+memory instead of breaking the request that happened to hit it.
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
+os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
+
+from typing import Any, Dict, List  # noqa: E402
+
+from llm_router_api.core.pricing import ProviderPricing  # noqa: E402
+from llm_router_api.core.usage import (  # noqa: E402
+    ANONYMOUS_KEY_ID,
+    FIELD_COST,
+    FIELD_INPUT,
+    FIELD_OUTPUT,
+    FIELD_REQUESTS,
+    MICRO_UNITS,
+    TokenUsageLedger,
+    UsageReporter,
+    bucket_key,
+    current_key_id,
+    current_period,
+    model_bucket_key,
+)
+
+
+# ---------------------------------------------------------------------------
+# FakeRedis — the handful of commands the ledger uses.
+# ---------------------------------------------------------------------------
+class _FakePipe:
+    """Collects commands and replays them against the fake server."""
+
+    def __init__(self, server: "FakeRedis") -> None:
+        self._server = server
+        self._queue: List[tuple] = []
+
+    def hincrby(self, bucket: str, field: str, amount: int) -> "_FakePipe":
+        self._queue.append(("hincrby", bucket, field, amount))
+        return self
+
+    def expire(self, bucket: str, seconds: int) -> "_FakePipe":
+        self._queue.append(("expire", bucket, seconds))
+        return self
+
+    def execute(self) -> List[Any]:
+        results = []
+        for command in self._queue:
+            results.append(self._server._run(command))
+        self._queue.clear()
+        return results
+
+
+class FakeRedis:
+    """Minimal fake for hashes, SCAN and pipelines."""
+
+    def __init__(self, broken: bool = False) -> None:
+        self.hashes: Dict[str, Dict[str, int]] = {}
+        self.ttl: Dict[str, int] = {}
+        self.pipelines = 0
+        self.broken = broken
+
+    def _guard(self) -> None:
+        if self.broken:
+            raise ConnectionError("redis is down")
+
+    def _run(self, command: tuple) -> Any:
+        kind = command[0]
+        if kind == "hincrby":
+            _, bucket, field, amount = command
+            entry = self.hashes.setdefault(bucket, {})
+            entry[field] = entry.get(field, 0) + amount
+            return entry[field]
+        if kind == "expire":
+            _, bucket, seconds = command
+            self.ttl[bucket] = seconds
+            return 1
+        raise AssertionError(f"unexpected command {kind}")  # pragma: no cover
+
+    def pipeline(self) -> _FakePipe:
+        self._guard()
+        self.pipelines += 1
+        return _FakePipe(self)
+
+    def hgetall(self, bucket: str) -> Dict[str, int]:
+        self._guard()
+        return dict(self.hashes.get(bucket, {}))
+
+    def scan_iter(self, match: str = "*", count: int = 0) -> Any:
+        import fnmatch
+
+        self._guard()
+        for key in sorted(self.hashes):
+            if fnmatch.fnmatch(key, match):
+                yield key
+
+
+class _Provider:
+    """Stands in for :class:`ApiModel` at the point the reporter reads it."""
+
+    def __init__(
+        self,
+        name: str = "google/gemma-3-12b-it",
+        api_type: str = "vllm",
+        provider_id: str = "gemma-7000",
+        pricing: Any = None,
+    ) -> None:
+        self.name = name
+        self.api_type = api_type
+        self.id = provider_id
+        self.pricing = pricing
+
+
+class _Metrics:
+    """Records what the reporter sends to Prometheus."""
+
+    def __init__(self) -> None:
+        self.tokens: List[Dict[str, Any]] = []
+        self.cost: List[Dict[str, Any]] = []
+
+    def record_tokens(self, **kwargs: Any) -> None:
+        self.tokens.append(kwargs)
+
+    def record_cost(self, **kwargs: Any) -> None:
+        self.cost.append(kwargs)
+
+
+class TestPeriodAndKeys:
+    """Period labelling and the shape of the Redis keys."""
+
+    def test_current_period_is_yyyy_mm(self):
+        assert len(current_period()) == 7
+        assert current_period()[4] == "-"
+
+    def test_period_is_utc(self):
+        # 2026-12-31T23:30Z is still December in UTC …
+        import datetime
+
+        moment = datetime.datetime(
+            2026, 12, 31, 23, 30, tzinfo=datetime.timezone.utc
+        ).timestamp()
+        assert current_period(moment) == "2026-12"
+        # … and January once it rolls over.
+        rolled = moment + 3600
+        assert current_period(rolled) == "2027-01"
+
+    def test_bucket_key(self):
+        assert bucket_key("k1", "2026-12") == "llm-router:usage:k1:2026-12"
+
+    def test_model_bucket_key_slugifies(self):
+        assert (
+            model_bucket_key("google/gemma-3", "2026-12")
+            == "llm-router:usage:model:google_gemma-3:2026-12"
+        )
+
+    def test_anonymous_key_id(self):
+        assert ANONYMOUS_KEY_ID == "anonymous"
+        # No request context → anonymous, not a crash.
+        assert current_key_id() == ANONYMOUS_KEY_ID
+
+
+class TestMemoryLedger:
+    """The ledger with no Redis configured."""
+
+    @staticmethod
+    def _ledger() -> TokenUsageLedger:
+        return TokenUsageLedger(redis_client=None, retention_days=40)
+
+    def test_record_and_snapshot(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 100, 40, 0.5, period="2026-12")
+        snap = ledger.snapshot(key_id="k1", period="2026-12")
+        assert snap["requests"] == 1
+        assert snap["input_tokens"] == 100
+        assert snap["output_tokens"] == 40
+        assert snap["total_tokens"] == 140
+        assert snap["cost_usd"] == 0.5
+        assert snap["backend"] == "memory"
+
+    def test_used_tokens(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 100, 40, period="2026-12")
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        assert ledger.used_tokens("k1", "2026-12") == 155
+
+    def test_unknown_key_is_zero(self):
+        ledger = self._ledger()
+        assert ledger.used_tokens("nope", "2026-12") == 0
+
+    def test_periods_are_isolated(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 100, 0, period="2026-11")
+        ledger.record("k1", "m1", 7, 0, period="2026-12")
+        assert ledger.used_tokens("k1", "2026-11") == 100
+        assert ledger.used_tokens("k1", "2026-12") == 7
+
+    def test_several_keys_sum_when_no_key_is_given(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 100, 0, period="2026-12")
+        ledger.record("k2", "m1", 50, 0, period="2026-12")
+        snap = ledger.snapshot(period="2026-12")
+        assert snap["key_id"] == "*"
+        assert snap["input_tokens"] == 150
+
+    def test_by_model_rows(self):
+        ledger = self._ledger()
+        ledger.record("k1", "google/gemma-3", 100, 20, 0.25, period="2026-12")
+        ledger.record("k1", "claude-4-opus", 300, 50, 8.25, period="2026-12")
+        rows = ledger.snapshot(key_id="k1", period="2026-12")["by_model"]
+        assert [row["model"] for row in rows] == ["claude-4-opus", "google_gemma-3"]
+        assert rows[0]["cost_usd"] == 8.25
+        assert sum(row["total_tokens"] for row in rows) == 470
+
+    def test_by_model_can_be_skipped(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 1, 1, period="2026-12")
+        snapshot = ledger.snapshot(key_id="k1", period="2026-12", with_models=False)
+        assert "by_model" not in snapshot
+        assert snapshot["total_tokens"] == 2
+
+    def test_zero_token_response_is_not_counted(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 0, 0, period="2026-12")
+        assert ledger.snapshot(key_id="k1", period="2026-12")["requests"] == 0
+
+    def test_disabled_ledger_records_nothing(self):
+        ledger = TokenUsageLedger(redis_client=None, enabled=False)
+        ledger.record("k1", "m1", 100, 100, period="2026-12")
+        assert ledger.enabled is False
+        assert ledger.used_tokens("k1", "2026-12") == 0
+
+
+class TestRedisLedger:
+    """The same ledger, accumulated in Redis."""
+
+    @staticmethod
+    def _pair():
+        server = FakeRedis()
+        return server, TokenUsageLedger(redis_client=server, retention_days=40)
+
+    def test_record_writes_two_buckets_and_a_ttl(self):
+        server, ledger = self._pair()
+        ledger.record("k1", "m1", 100, 40, 1.5, period="2026-12")
+        assert server.hashes[bucket_key("k1", "2026-12")][FIELD_INPUT] == 100
+        assert server.hashes[model_bucket_key("m1", "2026-12")][FIELD_OUTPUT] == 40
+        assert server.ttl[bucket_key("k1", "2026-12")] == 40 * 86400
+
+    def test_backend_is_redis(self):
+        _, ledger = self._pair()
+        assert ledger.backend == "redis"
+
+    def test_cost_survives_the_round_trip(self):
+        server, ledger = self._pair()
+        ledger.record("k1", "m1", 10, 10, 0.123456, period="2026-12")
+        assert server.hashes[bucket_key("k1", "2026-12")][FIELD_COST] == 123456
+        assert ledger.snapshot(key_id="k1", period="2026-12")["cost_usd"] == 0.123456
+
+    def test_micro_units_are_rounded(self):
+        server, ledger = self._pair()
+        ledger.record("k1", "m1", 1, 1, 1e-7, period="2026-12")
+        assert server.hashes[bucket_key("k1", "2026-12")][FIELD_COST] == 0
+        ledger.record("k1", "m1", 1, 1, 1.4e-6, period="2026-12")
+        assert server.hashes[bucket_key("k1", "2026-12")][FIELD_COST] == 1
+
+    def test_model_without_a_name_skips_the_rollup(self):
+        server, ledger = self._pair()
+        ledger.record("k1", "", 10, 0, period="2026-12")
+        assert [k for k in server.hashes if ":model:" in k] == []
+
+    def test_scan_finds_keys_and_models(self):
+        server, ledger = self._pair()
+        ledger.record("k1", "m1", 1, 0, period="2026-12")
+        ledger.record("k2", "m2", 1, 0, period="2026-12")
+        ledger.record("k1", "m1", 1, 0, period="2026-11")
+        snap = ledger.snapshot(period="2026-12")
+        assert snap["input_tokens"] == 2
+        assert {row["model"] for row in snap["by_model"]} == {"m1", "m2"}
+
+    def test_bytes_from_redis_are_decoded(self):
+        """A client without ``decode_responses`` hands back bytes."""
+
+        class BytesRedis(FakeRedis):
+            def hgetall(self, bucket: str) -> Dict[bytes, bytes]:
+                return {
+                    field.encode(): str(value).encode()
+                    for field, value in super().hgetall(bucket).items()
+                }
+
+            def scan_iter(self, match: str = "*", count: int = 0) -> Any:
+                for key in super().scan_iter(match, count):
+                    yield key.encode()
+
+        server = BytesRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        snap = ledger.snapshot(key_id="k1")
+        assert snap["input_tokens"] == 10
+        assert snap["by_model"], "model rows must be found through bytes keys"
+
+
+class TestLedgerDegradation:
+    """A broken Redis must not break a request."""
+
+    def test_write_failure_falls_back_to_memory(self):
+        server = FakeRedis(broken=True)
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        assert ledger.backend == "memory"
+        assert ledger.used_tokens("k1", "2026-12") == 15
+
+    def test_read_failure_falls_back_to_memory(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        server.broken = True
+        assert ledger.used_tokens("k1") >= 0  # no raise, whatever it finds
+
+
+class TestUsageReporter:
+    """One request → Prometheus + ledger."""
+
+    @staticmethod
+    def _reporter(metrics, ledger, pricing=None, key_id="k1"):
+        return UsageReporter(
+            metrics=metrics,
+            provider=_Provider(pricing=pricing),
+            key_id=key_id,
+            ledger=ledger,
+        )
+
+    def test_tokens_and_cost_reach_both(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        pricing = ProviderPricing(input_per_mtok=2.0, output_per_mtok=8.0)
+        reporter = self._reporter(metrics, ledger, pricing)
+        reporter.record(1000, 500)
+
+        directions = {row["direction"]: row["count"] for row in metrics.tokens}
+        assert directions == {"input": 1000, "output": 500}
+        # 1000 in @2/M + 500 out @8/M == 0.006
+        assert ledger.used_tokens("k1") > 0
+        snap = ledger.snapshot(key_id="k1")
+        assert round(snap["cost_usd"], 8) == 0.006
+        assert reporter.recorded is True
+
+    def test_cost_metric_carries_provider_id(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        pricing = ProviderPricing(input_per_mtok=1.0, output_per_mtok=1.0)
+        self._reporter(metrics, ledger, pricing).record(100, 100)
+        assert {row["provider_id"] for row in metrics.cost} == {"gemma-7000"}
+        assert {row["direction"] for row in metrics.cost} == {"input", "output"}
+
+    def test_unpriced_provider_records_no_cost(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        self._reporter(metrics, ledger, None).record(100, 100)
+        assert metrics.cost == []
+        assert metrics.tokens, "tokens are recorded regardless of pricing"
+
+    def test_zero_direction_records_no_metric(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        pricing = ProviderPricing(input_per_mtok=1.0)
+        self._reporter(metrics, ledger, pricing).record(100, 0)
+        assert [row["direction"] for row in metrics.tokens] == ["input"]
+        assert [row["direction"] for row in metrics.cost] == ["input"]
+
+    def test_empty_response_records_nothing(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        reporter = self._reporter(metrics, ledger, ProviderPricing(1.0, 1.0))
+        reporter.record(0, 0)
+        assert metrics.tokens == []
+        assert reporter.recorded is False
+
+    def test_no_metrics_is_fine(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        reporter = UsageReporter(
+            metrics=None, provider=_Provider(), key_id="k1", ledger=ledger
+        )
+        reporter.record(10, 10)
+        assert ledger.used_tokens("k1") == 20
+
+    def test_missing_provider_attributes_to_anonymous(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        UsageReporter(metrics=None, provider=None, ledger=ledger).record(10, 10)
+        assert ledger.used_tokens(ANONYMOUS_KEY_ID) == 20
+
+    def test_broken_metrics_do_not_break_the_ledger(self):
+        class Exploding:
+            def record_tokens(self, **kwargs):
+                raise RuntimeError("prometheus blew up")
+
+            def record_cost(self, **kwargs):
+                raise RuntimeError("prometheus blew up")
+
+        ledger = TokenUsageLedger(redis_client=None)
+        UsageReporter(
+            metrics=Exploding(), provider=_Provider(), key_id="k1", ledger=ledger
+        ).record(10, 10)
+        assert ledger.used_tokens("k1") == 20
+
+    def test_key_id_falls_back_to_the_request(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        reporter = UsageReporter(metrics=None, provider=_Provider(), ledger=ledger)
+        assert reporter.key_id == current_key_id()

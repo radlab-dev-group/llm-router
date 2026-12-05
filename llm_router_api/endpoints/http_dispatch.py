@@ -30,6 +30,7 @@ from llm_router_api.core.errors import (
 )
 from llm_router_api.core.provider_attempts import with_attempted_provider
 from llm_router_api.core import request_context
+from llm_router_api.core.usage import UsageReporter
 from llm_router_api.base.constants import REQUEST_DEADLINE_SECONDS
 
 # ---------------------------------------------------------------------------
@@ -93,6 +94,23 @@ class RetryPolicy:
     TIME_TO_WAIT_SEC = TIME_TO_WAIT_SEC
     MAX_RECONNECTIONS = MAX_RECONNECTIONS
     MAX_BACKOFF_SEC = MAX_BACKOFF_SEC
+
+
+def _usage_count(usage: Dict[str, Any], *names: str) -> int:
+    """
+    Return the first positive token count among *names*, or ``0``.
+    """
+    for name in names:
+        value = usage.get(name)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            return number
+    return 0
 
 
 class HttpDispatch:
@@ -315,6 +333,10 @@ class HttpDispatch:
                     model_name=api_model_provider.name,
                     seconds=time.time() - provider_latency_start,
                 )
+            # Usage accounting sits deliberately outside the ``rm_err`` guard:
+            # the per-key ledger and the monthly budget work with Prometheus
+            # switched off; only the metric halves need the registry.
+            if api_model_provider is not None:
                 self._record_usage_tokens(rm_err, api_model_provider, response)
             return response
 
@@ -695,28 +717,25 @@ class HttpDispatch:
     def _record_usage_tokens(
         self, rm_err: Any, api_model_provider: Any, response: Dict[str, Any]
     ) -> None:
-        """Extract and record token usage from an OpenAI/Ollama‑style body."""
+        """
+        Extract and account for the token usage of one answer.
+
+        Every converter normalises ``usage`` into the OpenAI shape, so this one
+        place covers all api types on the non‑streaming path; streamed bodies
+        are accounted for by :mod:`llm_router_api.core.usage_tap` instead.
+        """
         if not isinstance(response, dict):
             return
-        usage = response.get("usage") or {}
-        prompt_tokens = usage.get("prompt_tokens")
-        completion_tokens = usage.get("completion_tokens")
-        if prompt_tokens:
-            self._safe_record(
-                rm_err.record_tokens,
-                model_name=api_model_provider.name,
-                direction="input",
-                count=prompt_tokens,
-                provider_type=api_model_provider.api_type,
-            )
-        if completion_tokens:
-            self._safe_record(
-                rm_err.record_tokens,
-                model_name=api_model_provider.name,
-                direction="output",
-                count=completion_tokens,
-                provider_type=api_model_provider.api_type,
-            )
+        usage = response.get("usage")
+        if not isinstance(usage, dict):
+            return
+        prompt_tokens = _usage_count(usage, "prompt_tokens", "input_tokens")
+        completion_tokens = _usage_count(usage, "completion_tokens", "output_tokens")
+        if not prompt_tokens and not completion_tokens:
+            return
+        UsageReporter(metrics=rm_err, provider=api_model_provider).record(
+            prompt_tokens, completion_tokens
+        )
 
     @staticmethod
     def _safe_record(fn: Any, *args: Any, **kwargs: Any) -> None:
