@@ -25,6 +25,12 @@ bandit -r llm_router_cli --exclude llm_router_cli/tests
 bandit -r llm_router_lib --exclude llm_router_lib/tests
 
 
-pytest llm_router_api/tests
-pytest llm_router_lib/tests
-pytest llm_router_cli/tests
+# One process for all three suites, with coverage: this is the exact command CI
+# runs (.github/workflows/coverage.yml), and the combined data file is what the
+# coverage floor is measured from.
+pytest llm_router_api/tests llm_router_lib/tests llm_router_cli/tests \
+  --cov --cov-report=term
+
+# Ratchet: the combined total may not drop below COVERAGE_TOTAL in
+# scripts/lint-baselines.txt.
+bash scripts/coverage-gate.sh

@@ -55,7 +55,9 @@ from llm_router_lib.exceptions import (
     LLMRouterError,
     AuthenticationError,
     RateLimitError,
-    ValidationError,
+    PayloadValidationError,
+    # Deprecated alias for ``PayloadValidationError``; importing it still works.
+    ValidationError,  # noqa: F401
 )
 
 __all__ = [
@@ -66,5 +68,8 @@ __all__ = [
     "LLMRouterError",
     "AuthenticationError",
     "RateLimitError",
+    "PayloadValidationError",
+    # Deprecated: use ``PayloadValidationError``.  Kept exported so code written
+    # against earlier releases does not break on the rename.
     "ValidationError",
 ]

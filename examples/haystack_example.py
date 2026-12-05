@@ -371,11 +371,6 @@ if __name__ == "__main__":
     print("-" * 80)
     examples.streaming_example()
 
-    # TODO
-    # print("\n5. RAG Pipeline Example")
-    # print("-" * 80)
-    # examples.rag_pipeline_example()
-
     print("\n6. Multi-Model Pipeline")
     print("-" * 80)
     examples.multi_model_pipeline()

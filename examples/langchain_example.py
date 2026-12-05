@@ -13,7 +13,6 @@ from langchain import hub
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
-# from langchain.chains import RetrievalQA
 from langchain.agents import create_react_agent, AgentExecutor
 
 from constants import HOST, MODELS
@@ -88,53 +87,6 @@ class LangChainExamples:
         )
         print("Chain response:", response)
         return response
-
-    # ------------ 4. RAG Example ------------
-    # def rag_example(self):
-    #     """Retrieval‑Augmented Generation example"""
-    #     # Documents to index
-    #     docs = [
-    #         Document(
-    #             page_content="LLM Router is an
-    #             open‑source gateway for LLM infrastructure."
-    #         ),
-    #         Document(
-    #             page_content="Router handles load
-    #             balancing across multiple providers."
-    #         ),
-    #         Document(
-    #             page_content="Supports OpenAI, Ollama, vLLM and other back‑ends."
-    #         ),
-    #         Document(page_content="Offers streaming,
-    #         health checks and monitoring."),
-    #     ]
-    #
-    #     # LLM via router
-    #     llm = ChatOpenAI(
-    #         model=MODELS[0],
-    #         base_url=self.base_url,
-    #         api_key="not-needed",
-    #     )
-    #
-    #     # Embeddings (router may expose an embedding endpoint)
-    #     embeddings = OpenAIEmbeddings(
-    #         base_url=self.base_url,
-    #         api_key="not-needed",
-    #     )
-    #
-    #     # Build vector store
-    #     vectorstore = FAISS.from_documents(docs, embeddings)
-    #
-    #     # RetrievalQA chain
-    #     qa_chain = RetrievalQA.from_chain_type(
-    #         llm=llm,
-    #         retriever=vectorstore.as_retriever(),
-    #         return_source_documents=True,
-    #     )
-    #     result = qa_chain.invoke({"query": "What is an LLM Router?"})
-    #     print("RAG Answer:", result["result"])
-    #     print("Sources:", [doc.page_content for doc in result["source_documents"]])
-    #     return result
 
     # ------------ 5. Batch Processing Example ------------
     def batch_example(self):
@@ -268,11 +220,6 @@ if __name__ == "__main__":
     print("\n3. Chain Example (LCEL)")
     print("-" * 80)
     examples.chain_example()
-
-    # TODO: CHECK!!!!!
-    # print("\n4. RAG Example")
-    # print("-" * 80)
-    # examples.rag_example()
 
     print("\n5. Batch Processing Example")
     print("-" * 80)

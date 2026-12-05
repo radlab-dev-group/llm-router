@@ -18,6 +18,19 @@ image:
 redis:
   enabled: true
   architecture: standalone
+  # Pin the Redis image.  The subchart defaults to `bitnami/redis:latest`, so
+  # an install (or an unrelated upgrade of this chart) could silently move to a
+  # different Redis than the one everything was tested against.  Since the
+  # 2025 Bitnami catalog change the free `bitnami/redis` repository only
+  # publishes `latest`; pinned versions live in the frozen `bitnamilegacy`
+  # repository, whose newest Redis (8.2.1) is what we pin.  When bumping,
+  # verify the tag actually resolves (registry-1.docker.io returns 404 for
+  # tags Bitnami never published) and keep it within what the subchart's
+  # appVersion line supports.
+  image:
+    registry: registry-1.docker.io
+    repository: bitnamilegacy/redis
+    tag: 8.2.1-debian-12-r0
   auth:
     enabled: true
     #password: ""
@@ -66,6 +79,48 @@ config:
   #LLM_ROUTER_VERBOSE: "False"
   LLM_ROUTER_MASKING_WITH_AUDIT: "0"
 
+
+# -------------------------------------------------
+# Deployment
+# -------------------------------------------------
+deployment:
+  # The container runs as the non-root `app` user baked into the image
+  # (Dockerfile: USER app).  The probe path is the same endpoint the
+  # readiness probe uses; the liveness one only restarts a worker that stops
+  # answering at all, so it is more forgiving (longer timeout, more retries).
+  livenessProbe:
+    httpGet:
+      path: /
+      port: 8080
+      scheme: HTTP
+    initialDelaySeconds: 30
+    periodSeconds: 30
+    timeoutSeconds: 3
+    failureThreshold: 5
+    successThreshold: 1
+  securityContext:
+    runAsNonRoot: true
+    # Matches the `llm-router` user created in docker/Dockerfile; the chart
+    # must not invent a UID the image does not contain.  No
+    # readOnlyRootFilesystem: the gunicorn script logs to a file inside the
+    # image (LLM_ROUTER_LOG_TO_FILE), which a read-only root would break.
+    runAsUser: 5000
+    runAsGroup: 5000
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  # Kept modest on purpose: the default gunicorn config is
+  # LLM_ROUTER_SERVER_WORKERS_COUNT x LLM_ROUTER_SERVER_THREADS_COUNT threads
+  # (1 worker x 16 threads), so the limits below fit one pod with headroom for
+  # the streamed request bodies; raise them when scaling the thread counts.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
 
 # -------------------------------------------------
 # Service

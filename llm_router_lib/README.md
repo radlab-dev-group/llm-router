@@ -211,9 +211,14 @@ the following exceptions (defined in `exceptions.py`):
 - `LLMRouterError` – base class for all library‑specific errors.
 - `AuthenticationError` – HTTP 401/403 (invalid or missing token).
 - `RateLimitError` – HTTP 429 (too many requests).
-- `ValidationError` – HTTP 400 (malformed payload).
+- `PayloadValidationError` – HTTP 400 (malformed payload).
 - `NoArgsAndNoPayloadError` – client‑side validation: raised when a generation method is called without `payload` and
   without enough named arguments.
+
+> **Naming.** This exception used to be called `ValidationError`, which collides with `pydantic.ValidationError` — a real
+> hazard in modules importing both, where `except ValidationError` silently catches the wrong one. The old name is still
+> exported as an alias of `PayloadValidationError` so existing code keeps working, but new code should use
+> `PayloadValidationError`.
 
 ### Query rewriting and cited RAG answers
 
@@ -427,16 +432,19 @@ Back‑off is exponential with `RETRY_BACKOFF_FACTOR`; the attempt budget is `re
 
 ## Development & testing
 
-The repository includes a small test harness under `llm_router_lib/tests`. Example usage:
+Manual end‑to‑end harnesses live in [`examples/integration`](../examples/integration/README.md). They are *smoke
+scripts*, not tests: they require a reachable router, so `pytest` never collects them and no CI job runs them. Example
+usage:
 
 ```bash
-python -m llm_router_lib.tests.llm_router_client
+LLM_API_HOST=http://127.0.0.1:8080 LLM_API_TOKEN=... \
+    python examples/integration/smoke_llm_router_client.py
 ```
 
 This script spins up a `LLMRouterClient` instance and runs a suite of end‑to‑end tests covering conversation, extended
 conversation, translation, generative answering, and health checks.
 
-The asynchronous equivalent (`python -m llm_router_lib.tests.async_llm_router_client`) exercises
+The asynchronous equivalent (`examples/integration/smoke_async_llm_router_client.py`) exercises
 `AsyncLLMRouterClient` against a live router, including a token‑by‑token streaming conversation.
 
 The unit tests (including the async ones – `pytest-asyncio`) are run with the regular test suite:

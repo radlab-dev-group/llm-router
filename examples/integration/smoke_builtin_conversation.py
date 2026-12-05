@@ -1,3 +1,11 @@
+"""
+Smoke scripts for the conversation / generative-answer endpoints.
+
+Defines the concrete :class:`smoke_base.BaseEndpointTest` subclasses used by
+``smoke_llm_router_client.py`` (conversation, extended conversation and
+generative answer).  Not collected by pytest.
+"""
+
 from llm_router_lib.data_models.builtin_utils import GenerativeAnswerModel
 
 from llm_router_lib.data_models.builtin_chat import (
@@ -5,7 +13,7 @@ from llm_router_lib.data_models.builtin_chat import (
     ExtendedConversationWithModelRequest,
 )
 
-from llm_router_lib.tests.base import BaseEndpointTest
+from smoke_base import BaseEndpointTest
 
 
 class ConversationWithModelTest(BaseEndpointTest):

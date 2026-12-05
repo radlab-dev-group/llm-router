@@ -7,10 +7,13 @@ Runs the async client against a live router and prints:
 * a non-streaming conversation response,
 * a streaming conversation (token by token) and the aggregated text.
 
+This is a *smoke script*, not a unit test: it needs a reachable router and is
+therefore never collected by pytest.
+
 Usage (requires a running router and ``httpx``)::
 
     LLM_API_HOST=http://127.0.0.1:8080 LLM_API_TOKEN=... \
-        python -m llm_router_lib.tests.async_llm_router_client
+        python examples/integration/smoke_async_llm_router_client.py
 """
 
 import os

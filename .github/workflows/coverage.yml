@@ -1,0 +1,74 @@
+name: _Coverage
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.14"
+
+# The three suites already run in a Python matrix (tests.yml); coverage is
+# measured once, on the release interpreter, over all of them at once so the
+# numbers are the union of the three packages instead of three separate
+# per-package figures.
+#
+# No external service (Codecov and friends) is involved: the total is printed
+# to the job log and enforced as a ratchet floor in scripts/lint-baselines.txt,
+# like the mypy / pylint / bandit gates.  Opposite direction, though: findings
+# may only shrink, coverage may only grow, so COVERAGE_TOTAL may only ever be
+# raised - never lowered to make a build green.
+jobs:
+  coverage:
+    # No `${{ env.PYTHON_VERSION }}` here: the `env` context is not available in
+    # `jobs.<id>.name`, and referencing it makes the workflow file invalid.
+    name: Coverage (all suites)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            setup.py
+            requirements.txt
+            requirements-auth.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[api]" -r requirements-auth.txt -r requirements-dev.txt
+
+      - name: Measure coverage (all suites)
+        # One pytest process over all three suites: coverage accumulates over
+        # every test that touches the shipped packages, so the TOTAL below is
+        # the combined figure for the whole repository rather than three
+        # per-package numbers that hide code only one suite exercises.
+        run: |
+          pytest llm_router_api/tests llm_router_lib/tests llm_router_cli/tests \
+            -q -p no:cacheprovider \
+            --cov --cov-report=term --cov-report=xml:coverage.xml
+
+      - name: Ratchet (coverage floor)
+        # Fails when the combined total drops below the committed floor in
+        # scripts/lint-baselines.txt (COVERAGE_TOTAL=NN).  Raise the floor by
+        # editing that file after a real coverage improvement.
+        run: |
+          bash scripts/coverage-gate.sh
+
+      - name: Upload coverage report (artifact)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: warn
+          retention-days: 14

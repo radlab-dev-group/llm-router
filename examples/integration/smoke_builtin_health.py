@@ -1,4 +1,10 @@
-from llm_router_lib.tests.base import BaseEndpointTest
+"""
+Smoke scripts for the health / meta endpoints (``ping``, ``version``).
+
+Used by ``smoke_llm_router_client.py``.  Not collected by pytest.
+"""
+
+from smoke_base import BaseEndpointTest
 
 
 class PingTest(BaseEndpointTest):

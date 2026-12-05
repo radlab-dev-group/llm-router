@@ -19,7 +19,7 @@ Concretely, the typing is there to do three things:
 - **Fix the contract in one place.** `response.py` is the single definition of what each endpoint returns. Change the
   router → change the model → type checkers and tests flag every consumer that still relied on the old shape.
 - **Validate at the boundary.** Pydantic checks the body as it comes in, so a malformed or partial response fails there
-  with a `ValidationError` instead of as a `KeyError` a few frames deep in your code.
+  with a `pydantic.ValidationError` instead of as a `KeyError` a few frames deep in your code.
 - **Expose static types.** Because the return annotation is a class rather than
   `Dict[str, Any]`, `mypy` and IDEs can resolve `resp.response[0].translated`. The model also exports a JSON Schema via
   `model_json_schema()` for docs, codegen, or contract tests.
@@ -320,7 +320,7 @@ The change is **source‑breaking** for code that treated the return value as a 
 | `client.models()` → `List[str]`     | `client.models()` → `ModelsListResponse`          | use `.ids` for the old list |
 
 If you still need a `dict`, call `model_dump()` on the result. The integration helper
-`llm_router_lib/tests/llm_router_client.py` already does this automatically before
+`examples/integration/smoke_llm_router_client.py` already does this automatically before
 `json.dumps(...)`.
 
 ---
@@ -349,7 +349,7 @@ When a new router endpoint is added, mirror the pattern:
   rather than dict equality.
 * Models validate both the canonical `{"response": …, "generation_time": …}` body and a partial
   `{"status": true, "response": …}` body.
-* `llm_router_lib/tests/llm_router_client.py` serialises model results with
+* `examples/integration/smoke_llm_router_client.py` serialises model results with
   `model_dump()` before printing JSON.
 
 ---
