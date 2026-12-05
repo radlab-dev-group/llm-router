@@ -281,6 +281,17 @@ llm_router_payload_conversion_total{from_type="anthropic", to_type="openai"} 180
 
 ## Grafana Dashboard Snippet
 
+The shipped dashboard is
+[`resources/configs/prometheus/grafana-llm-router-dashboard-v1.json`](../../resources/configs/prometheus/grafana-llm-router-dashboard-v1.json)
+(import it through *Dashboards → Import*, and pick the Prometheus data source it asks
+for).  Its rows follow this document: *Podsumowanie*, *Czas odpowiedzi*, *Routing i
+dostawcy*, *Retry i pipeline*, *Tokeny i format odpowiedzi*, **Koszty i budżet**,
+*HTTP i bezpieczenstwo*.  The cost row is the one that reads
+`llm_router_cost_usd_total`: spend in the selected window, the blended price per 1M
+tokens, a monthly run rate, then the same money split by `model_name` and by
+`provider_id` (a failover leg to a cheaper provider is visible there and only there),
+the cost per 1k tokens as a verbosity check, and finally the two budget gauges per key.
+
 Here's a sample JSON panel config for the most important metrics:
 
 ```json
