@@ -139,8 +139,10 @@ class FlaskEndpointRegistrar:
             )
 
         self._logger.info(
-            f"Registered endpoint {method} {full_rule} "
-            f"({endpoint.__class__.__name__})",
+            "Registered endpoint %s %s (%s)",
+            method,
+            full_rule,
+            endpoint.__class__.__name__,
         )
 
     def _make_view(self, endpoint: EndpointI) -> Callable[[], Any]:
@@ -236,7 +238,8 @@ class FlaskEndpointRegistrar:
                 )
             except Exception:
                 self._logger.exception(
-                    f"Unhandled exception in endpoint: {endpoint.__class__.__name__}",
+                    "Unhandled exception in endpoint: %s",
+                    endpoint.__class__.__name__,
                 )
                 return (
                     jsonify(
