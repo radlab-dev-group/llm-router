@@ -519,6 +519,24 @@ class TestGetByKeyPlain:
         record = asyncio_run(store.get_key_by_plain("sk-wrong-key"))
         assert record is None
 
+    def test_legacy_overlong_key_still_authenticates(
+        self, key_store: Dict[str, Any]
+    ) -> None:
+        """A key written before the bcrypt ceiling must keep working.
+
+        Older releases generated 77-byte keys; bcrypt only ever hashed their
+        first 72 bytes, and bcrypt >= 5 refuses anything longer instead of
+        truncating.  Hashing and verification have to keep agreeing on the same
+        leading bytes, or an upgrade would lock every existing key out.
+        """
+        store = key_store["store"]
+        legacy = "sk-llmr-live-" + "Z" * 64  # 77 bytes: the old default length
+        asyncio_run(store.create_key({"key_plain": legacy}))
+
+        record = asyncio_run(store.get_key_by_plain(legacy))
+        assert record is not None
+        assert record["is_active"] is True
+
 
 class TestSyncMethods:
     """

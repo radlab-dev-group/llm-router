@@ -29,6 +29,14 @@ class KeyGenerator:
     DEFAULT_ENTROPY_BYTES = 48
     #: Bits needed to encode one base62 character (ceil(log2(62))).
     BITS_PER_CHAR = 6
+    #: bcrypt only ever looks at the first 72 bytes of a password.  bcrypt < 5
+    #: truncated silently; bcrypt >= 5 raises ``ValueError`` instead, so a key
+    #: longer than this cannot be hashed at all — and its tail could never be
+    #: part of the credential anyway.
+    MAX_KEY_BYTES = 72
+    #: Longest base62 portion that keeps a whole key within ``MAX_KEY_BYTES``.
+    #: The prefix is part of the hashed bytes, so it counts against the limit.
+    MAX_BODY_LENGTH = MAX_KEY_BYTES - len(PREFIX)
 
     @classmethod
     def generate(cls, entropy_bytes: int = DEFAULT_ENTROPY_BYTES) -> str:
@@ -48,7 +56,10 @@ class KeyGenerator:
             ``ceil(log2(62)) == 6`` bits, so *entropy_bytes* bytes need
             ``ceil(entropy_bytes * 8 / 6)`` characters.  The length never drops
             below :attr:`MIN_LENGTH`, so a smaller request cannot produce a
-            weaker-than-minimum key.  Must be positive.
+            weaker-than-minimum key.  It is capped at :attr:`MAX_BODY_LENGTH`,
+            because bcrypt cannot hash a key longer than :attr:`MAX_KEY_BYTES`
+            bytes — asking for more entropy than that yields the longest key
+            bcrypt can actually verify.  Must be positive.
 
         Returns
         -------
@@ -66,6 +77,10 @@ class KeyGenerator:
         # ceil(entropy_bytes * 8 / BITS_PER_CHAR), without float arithmetic.
         needed = -(-(entropy_bytes * 8) // cls.BITS_PER_CHAR)
         length = max(cls.MIN_LENGTH, needed)
+        # Stay inside bcrypt's 72-byte window: a longer key would be hashed
+        # from its first 72 bytes only, so the trailing characters would be
+        # decoration rather than credential.
+        length = min(length, cls.MAX_BODY_LENGTH)
         characters = [secrets.choice(cls.CHARSET) for _ in range(length)]
         return f"{cls.PREFIX}{''.join(characters)}"
 
@@ -104,3 +119,19 @@ class KeyGenerator:
         """
 
         return self.PREFIX
+
+
+def bcrypt_password(key_plain: str) -> bytes:
+    """
+    Return the bytes of *key_plain* that bcrypt is allowed to be given.
+
+    bcrypt only ever uses the first :attr:`KeyGenerator.MAX_KEY_BYTES` bytes of
+    a password, and bcrypt >= 5 raises ``ValueError`` on anything longer instead
+    of truncating.  Every store hashes and verifies through this helper, so:
+
+    * a key generated now always fits the limit and can be hashed at all, and
+    * a key written by an older release — keys used to come out at 77 bytes —
+      still authenticates exactly the way it always did, because the hasher
+      keeps seeing the same leading bytes it saw before.
+    """
+    return key_plain.encode("utf-8")[: KeyGenerator.MAX_KEY_BYTES]

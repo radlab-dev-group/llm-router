@@ -35,6 +35,7 @@ import logging as _logging
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from llm_router_api.core.auth.key_generator import bcrypt_password
 from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
 from llm_router_api.core.auth.key_store._record_helpers import (
     apply_rate_limit_override,
@@ -105,7 +106,7 @@ class MemoryKeyStore(KeyStoreInterface):
             if key_plain is not None:
                 # Legacy plaintext seed — hash now, keep only hash + index.
                 key_hash = bcrypt.hashpw(
-                    key_plain.encode(), bcrypt.gensalt()
+                    bcrypt_password(key_plain), bcrypt.gensalt()
                 ).decode()
                 key_index = gen_sha256_index(key_plain)
 
@@ -210,7 +211,7 @@ class MemoryKeyStore(KeyStoreInterface):
             return None
         stored_hash = record.get("key_hash")
         if not stored_hash or not bcrypt.checkpw(
-            key_plain.encode(), stored_hash.encode()
+            bcrypt_password(key_plain), stored_hash.encode()
         ):
             return None
         logger.info("get_key_by_plain: MATCH (id=%s)", key_id[:8])
@@ -234,7 +235,9 @@ class MemoryKeyStore(KeyStoreInterface):
     async def create_key(self, record: dict) -> str:
         record = dict(record)  # prevent mutating caller's dict
         key_plain: str = record.pop("key_plain")
-        key_hash = bcrypt.hashpw(key_plain.encode(), bcrypt.gensalt()).decode()
+        key_hash = bcrypt.hashpw(
+            bcrypt_password(key_plain), bcrypt.gensalt()
+        ).decode()
         key_index = gen_sha256_index(key_plain)
 
         key_id = record.get("key_id", f"dev-{uuid.uuid4().hex[:8]}")
@@ -269,7 +272,9 @@ class MemoryKeyStore(KeyStoreInterface):
 
         # Generate new plaintext key from the old one + timestamp
         new_plain = f"{old['key_prefix']}{uuid.uuid4().hex[:40]}"
-        new_hash = bcrypt.hashpw(new_plain.encode(), bcrypt.gensalt()).decode()
+        new_hash = bcrypt.hashpw(
+            bcrypt_password(new_plain), bcrypt.gensalt()
+        ).decode()
         new_index = gen_sha256_index(new_plain)
 
         new_id = f"{key_id}-rotated-{int(time.time())}"

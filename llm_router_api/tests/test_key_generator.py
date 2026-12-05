@@ -9,6 +9,7 @@ import string
 from collections import Counter
 
 from llm_router_api.core.auth.key_generator import KeyGenerator
+from llm_router_api.core.auth.key_generator import bcrypt_password
 from typing import List
 
 # ---------------------------------------------------------------------------
@@ -176,3 +177,43 @@ class TestKeyValidation:
             or len(KeyGenerator.PREFIX + "abc!@#")
             < len(KeyGenerator.PREFIX) + KeyGenerator.MIN_LENGTH
         )
+
+
+# ---------------------------------------------------------------------------
+# bcrypt's 72-byte ceiling
+# ---------------------------------------------------------------------------
+
+
+class TestBcryptLengthCeiling:
+    """
+    A generated key must be something bcrypt can actually hash.
+
+    bcrypt only uses the first 72 bytes of a password.  Keys used to be
+    generated at 77 bytes (``sk-llmr-live-`` + 64 base62 characters), which
+    bcrypt < 5 truncated silently and bcrypt >= 5 rejects outright — the latter
+    made ``llm-router auth key generate`` fail with
+    ``ValueError: password cannot be longer than 72 bytes``.
+    """
+
+    def test_generated_key_fits_the_ceiling(self) -> None:
+        key = KeyGenerator.generate()
+        assert len(key.encode("utf-8")) <= KeyGenerator.MAX_KEY_BYTES
+        # The ceiling must not eat into the documented minimum.
+        assert len(key) - len(KeyGenerator.PREFIX) >= KeyGenerator.MIN_LENGTH
+
+    def test_default_key_is_still_valid(self) -> None:
+        assert KeyGenerator.validate(KeyGenerator.generate())[0]
+
+    def test_large_entropy_request_is_clamped(self) -> None:
+        """Asking for more entropy than fits yields the longest usable key."""
+        key = KeyGenerator.generate(entropy_bytes=64)
+        assert len(key.encode("utf-8")) <= KeyGenerator.MAX_KEY_BYTES
+        assert KeyGenerator.validate(key)[0]
+
+    def test_bcrypt_password_truncates_at_the_ceiling(self) -> None:
+        legacy = "sk-llmr-live-" + "Z" * 64  # 77 bytes: the old default length
+        assert len(bcrypt_password(legacy)) == KeyGenerator.MAX_KEY_BYTES
+        assert bcrypt_password(legacy) == legacy.encode("utf-8")[:72]
+
+    def test_bcrypt_password_passes_short_keys_through(self) -> None:
+        assert bcrypt_password("sk-llmr-live-abc") == b"sk-llmr-live-abc"
