@@ -17,6 +17,7 @@ import bcrypt
 from typing import List, Optional
 
 from llm_router_api.base.constants import LLM_ROUTER_AUTH_REDIS_PROTOCOL
+from llm_router_api.core.auth.key_generator import bcrypt_password
 from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
 from llm_router_api.core.auth.key_store._record_helpers import (
     apply_rate_limit_override,
@@ -85,7 +86,7 @@ class RedisKeyStore(KeyStoreInterface):
             if record is not None:
                 stored_hash = record.get("key_hash")
                 if stored_hash and bcrypt.checkpw(
-                    key_plain.encode(), stored_hash.encode()
+                    bcrypt_password(key_plain), stored_hash.encode()
                 ):
                     return record
             return None
@@ -109,7 +110,7 @@ class RedisKeyStore(KeyStoreInterface):
                         continue
                     stored_hash = record.get("key_hash")
                     if stored_hash and bcrypt.checkpw(
-                        key_plain.encode(), stored_hash.encode()
+                        bcrypt_password(key_plain), stored_hash.encode()
                     ):
                         return record
             if cursor == 0:
@@ -156,7 +157,9 @@ class RedisKeyStore(KeyStoreInterface):
     async def create_key(self, record: dict) -> str:
         record = dict(record)  # prevent mutating caller's dict
         key_plain: str = record.pop("key_plain")
-        key_hash = bcrypt.hashpw(key_plain.encode(), bcrypt.gensalt()).decode()
+        key_hash = bcrypt.hashpw(
+            bcrypt_password(key_plain), bcrypt.gensalt()
+        ).decode()
         key_index = gen_sha256_index(key_plain)
 
         key_id = record.get("key_id", f"key-{uuid.uuid4().hex[:8]}")
@@ -187,7 +190,9 @@ class RedisKeyStore(KeyStoreInterface):
 
         old = json.loads(old_raw)
         new_plain = f"{old['key_prefix']}{uuid.uuid4().hex[:40]}"
-        new_hash = bcrypt.hashpw(new_plain.encode(), bcrypt.gensalt()).decode()
+        new_hash = bcrypt.hashpw(
+            bcrypt_password(new_plain), bcrypt.gensalt()
+        ).decode()
         new_index = gen_sha256_index(new_plain)
         new_id = f"{key_id}-rotated-{int(time.time())}"
         now = time.time()

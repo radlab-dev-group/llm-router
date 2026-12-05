@@ -26,6 +26,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
+from llm_router_api.core.auth.key_generator import bcrypt_password
 from llm_router_api.core.auth.key_store._record_helpers import (
     apply_rate_limit_override,
     gen_key_prefix,
@@ -242,7 +243,7 @@ class VaultKeyStore(KeyStoreInterface):
                 if record is not None:
                     stored_hash = record.get("key_hash")
                     if stored_hash and bcrypt.checkpw(
-                        key_plain.encode(), stored_hash.encode()
+                        bcrypt_password(key_plain), stored_hash.encode()
                     ):
                         return record
                 return None
@@ -268,7 +269,7 @@ class VaultKeyStore(KeyStoreInterface):
                 record = self._read_record(key_name)
                 stored_hash = record.get("key_hash")
                 if stored_hash and bcrypt.checkpw(
-                    key_plain.encode(), stored_hash.encode()
+                    bcrypt_password(key_plain), stored_hash.encode()
                 ):
                     return {
                         "key_id": key_name,
@@ -366,7 +367,9 @@ class VaultKeyStore(KeyStoreInterface):
         # The vault write goes directly to vault (backend), cache invalidated afterwards
         record = dict(record)  # prevent mutating caller's dict
         key_plain = record.pop("key_plain")
-        key_hash = bcrypt.hashpw(key_plain.encode(), bcrypt.gensalt()).decode()
+        key_hash = bcrypt.hashpw(
+            bcrypt_password(key_plain), bcrypt.gensalt()
+        ).decode()
         key_index = gen_sha256_index(key_plain)
 
         key_id = record.get("key_id", f"key-{uuid.uuid4().hex[:8]}")
