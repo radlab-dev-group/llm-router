@@ -4,27 +4,32 @@ llm_router_api.core.pricing
 
 Token pricing — the money half of :mod:`llm_router_api.core.usage`.
 
-A model declares ``pricing`` on its own configuration block and/or on each
-entry of ``providers`` / ``providers_sleep``::
+A provider declares ``pricing`` on its own entry of ``providers`` /
+``providers_sleep``::
 
     {
       "qwen_models": {
         "qwen/qwen3-coder:30b": {
-          "pricing": {"input": 0.9, "output": 3.5},
           "providers": [
             {"id": "…", "api_type": "bedrock",
+             "pricing": {"input": 0.9, "output": 3.5}},
+            {"id": "…", "api_type": "vertex_ai",
              "pricing": {"input": 0.6, "output": 2.8}}
           ]
         }
       }
     }
 
-Both numbers are **USD per 1 million tokens**.  The provider block wins,
-because the provider is the unit that actually answers the request: the same
-model behind a local vLLM and behind Bedrock is billed differently, and a
-model‑level block is only the fallback for providers that do not price
-themselves (:meth:`ProviderPricing.inherit_into_model` performs that merge
-once, when the configuration is loaded).
+Both numbers are **USD per 1 million tokens**.  The price belongs on the
+provider, because the provider is the unit that actually answers the request:
+the same model behind a local vLLM and behind Bedrock is billed differently, and
+a failover leg to a cheaper provider is cheaper in the numbers too — pricing the
+model would only ever price the average of its providers.
+
+A model‑level block is the shorthand for "all of my providers cost the same" and
+is inherited by the providers that do not price themselves
+(:meth:`ProviderPricing.inherit_into_model` performs that merge once, when the
+configuration is loaded); it never overrides a provider that does.
 
 Three states matter and ``0.0`` is deliberately *not* one of them:
 
@@ -186,10 +191,13 @@ class ProviderPricing:
         """
         Copy a model‑level ``pricing`` down to the providers that lack one.
 
-        Called once per model when the configuration is loaded, so the rest of
-        the code only ever looks at a provider dictionary — which is also the
-        dictionary the load‑balancing strategy hands back, and therefore the
-        only place the price can be read from at request time.
+        The price is a provider property — that is where it is written in the
+        example configs — and this merge is only the shorthand for a model whose
+        providers all cost the same.  It runs once per model when the
+        configuration is loaded, so the rest of the code only ever looks at a
+        provider dictionary, which is also the dictionary the load‑balancing
+        strategy hands back and therefore the only place the price can be read
+        from at request time.
 
         Parameters
         ----------

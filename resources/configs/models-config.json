@@ -1,12 +1,12 @@
 {
   "google_models": {
     "google/gemma-3-12b-it": {
-      "pricing": {
-        "input": 0.0,
-        "output": 0.0
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "gemma3_12b-vllm-X:7000",
           "api_host": "http://xxx.xxx.xxx.xxx:7000/",
           "api_token": "",
@@ -19,6 +19,10 @@
           "nworkers": 4
         },
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "gemma3_12b-vllm-X:7001",
           "api_host": "http://xxx.xxx.xxx.xxx:7001/",
           "api_token": "",
@@ -34,12 +38,12 @@
       "providers_sleep": []
     },
     "google/gemini-2.5-flash-lite": {
-      "pricing": {
-        "input": 0.1,
-        "output": 0.4
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 0.1,
+            "output": 0.4
+          },
           "id": "google_gemini_2_5-flash-lite",
           "api_host": "https://generativelanguage.googleapis.com/v1beta/openai/",
           "api_token": "YOUR_API_TOKEN",
@@ -78,12 +82,12 @@
   },
   "aws_models": {
     "aws/claude-sonnet-4": {
-      "pricing": {
-        "input": 3.0,
-        "output": 15.0
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 3.0,
+            "output": 15.0
+          },
           "id": "bedrock-claude-sonnet-4",
           "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
           "api_token": "",
@@ -100,11 +104,11 @@
       ]
     },
     "aws/titan-embed-text-v2": {
-      "pricing": {
-        "input": 0.02
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 0.02
+          },
           "id": "bedrock-titan-embed-v2",
           "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
           "api_token": "",
@@ -123,12 +127,12 @@
   },
   "azure_models": {
     "azure/gpt-4o-azure": {
-      "pricing": {
-        "input": 2.5,
-        "output": 10.0
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 2.5,
+            "output": 10.0
+          },
           "id": "azure-gpt4o-1",
           "api_host": "https://YOUR-RESOURCE.openai.azure.com",
           "api_token": "YOUR_AZURE_API_KEY",
@@ -147,12 +151,12 @@
   },
   "openai_models": {
     "openai/gpt-3.5-turbo-0125": {
-      "pricing": {
-        "input": 0.5,
-        "output": 1.5
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 0.5,
+            "output": 1.5
+          },
           "id": "openai-gpt3_5-t-0125",
           "api_host": "https://api.openai.com",
           "api_token": "YOUR_API_TOKEN",
@@ -166,12 +170,12 @@
       ]
     },
     "gpt-oss:120b": {
-      "pricing": {
-        "input": 0.0,
-        "output": 0.0
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "gpt-oss-120b-ollama-Z:11434",
           "api_host": "http://xxx.xxx.xxx.xxx:11434",
           "api_token": "",
@@ -188,12 +192,12 @@
   },
   "qwen_models": {
     "nomic-embed-text": {
-      "pricing": {
-        "input": 0.0,
-        "output": 0.0
-      },
       "providers": [
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "nomic-embed-text-ollama-X",
           "api_host": "http://xxx.xxx.xxx.xxx:11434",
           "api_token": "",

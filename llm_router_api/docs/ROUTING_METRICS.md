@@ -180,19 +180,19 @@ sum by (model_name) (rate(llm_router_tokens_total{direction="input"}[1h]))
 ### `llm_router_cost_usd_total` *(Counter)*
 
 Cost of the tokens above, in **USD**, computed from the `pricing` block of the
-served model in `models-config.json` (USD per 1M tokens, see
-[MODELS_CONFIG.md](MODELS_CONFIG.md)). The router — not the dashboard — knows the
-price, so a query no longer has to hard‑code it.
+**provider that answered** (USD per 1M tokens, falling back to that model's block —
+see [MODELS_CONFIG.md](MODELS_CONFIG.md)). The router — not the dashboard — knows
+the price, so a query no longer has to hard‑code it.
 
 **Labels:** `model_name`, `direction` (`input` / `output`), `provider_type`, `provider_id`
 
 `provider_id` is the label that makes a failover leg billable to the provider that
 actually answered.
 
-**Only priced providers are counted.** A model without a `pricing` block emits
-tokens but no cost — which is the correct answer for a self‑hosted vLLM/Ollama
-provider on your own hardware (`"input": 0, "output": 0` says exactly that:
-priced, at zero).
+**Only priced providers are counted.** A provider without a `pricing` block (and
+whose model has none to inherit) emits tokens but no cost — which is the correct
+answer for a self‑hosted vLLM/Ollama provider on your own hardware
+(`"input": 0, "output": 0` says exactly that: priced, at zero).
 
 **Example output:**
 

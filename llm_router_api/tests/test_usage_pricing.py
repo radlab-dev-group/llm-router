@@ -257,6 +257,80 @@ class TestLoadedConfig:
         assert model.pricing is not None
         assert model.pricing.input_per_mtok == 0.1
 
+    def test_one_model_priced_per_provider(self, tmp_path):
+        """
+        The reason the price lives on the provider.
+
+        A model behind three providers bills three ways — an API with a published
+        price, an EU deployment at a premium, a self-hosted box at zero — and the
+        router bills whichever one answered, so the counter has to carry three
+        different prices for the same ``model_name``.
+        """
+        path = self._write(
+            tmp_path,
+            {
+                "m": {
+                    "paid": {
+                        "providers": [
+                            _provider({"input": 3.0, "output": 15.0}, "bedrock-us"),
+                            _provider({"input": 3.3, "output": 16.5}, "bedrock-eu"),
+                            _provider({"input": 0.0, "output": 0.0}, "vllm"),
+                        ],
+                        "providers_sleep": [
+                            _provider({"input": 0.3, "output": 2.5}, "vertex")
+                        ],
+                    }
+                },
+                "active_models": {"m": ["paid"]},
+            },
+        )
+        cfg = ApiModelConfig(path).models_configs["paid"]
+        providers = cfg["providers"] + cfg["providers_sleep"]
+        prices = [
+            (provider["id"], ApiModel.from_config("paid", provider).pricing)
+            for provider in providers
+        ]
+        assert [(pid, p.input_per_mtok, p.output_per_mtok) for pid, p in prices] == [
+            ("bedrock-us", 3.0, 15.0),
+            ("bedrock-eu", 3.3, 16.5),
+            ("vllm", 0.0, 0.0),
+            ("vertex", 0.3, 2.5),
+        ]
+        assert all(p.is_known() for _pid, p in prices)
+        # Same model, same token count, four different invoices.
+        assert [p.cost_usd(1_000_000, 0) for _pid, p in prices] == [
+            3.0,
+            3.3,
+            0.0,
+            0.3,
+        ]
+
+    def test_a_model_block_never_overwrites_a_provider(self, tmp_path):
+        """The shorthand fills the gaps; it does not merge into a price."""
+        path = self._write(
+            tmp_path,
+            {
+                "m": {
+                    "paid": {
+                        "pricing": {"input": 3.0, "output": 15.0, "currency": "EUR"},
+                        "providers": [
+                            _provider(provider_id="cheap"),
+                            _provider({"input": 0.3, "output": 2.5}, "vertex"),
+                        ],
+                        "providers_sleep": [_provider(provider_id="sleeping")],
+                    }
+                },
+                "active_models": {"m": ["paid"]},
+            },
+        )
+        cfg = ApiModelConfig(path).models_configs["paid"]
+        providers = cfg["providers"] + cfg["providers_sleep"]
+        prices = [
+            ApiModel.from_config("paid", provider).pricing for provider in providers
+        ]
+        assert [p.input_per_mtok for p in prices] == [3.0, 0.3, 3.0]
+        assert [p.currency for p in prices] == ["EUR", "USD", "EUR"]
+
     def test_provider_level_price_overrides_the_model(self, tmp_path):
         path = self._write(
             tmp_path,

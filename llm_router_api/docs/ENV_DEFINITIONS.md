@@ -179,9 +179,10 @@ and the rate limiter use, and it degrades to process memory when no auth Redis i
 which is why `llm-router usage show` needs `--redis-host` and `/api/usage` reports
 `"backend": "memory"` on a single-worker server.
 
-Prices come from the `pricing` block of `models-config.json` (USD per 1M tokens), so a
-self-hosted provider configured with `"input": 0, "output": 0` is *priced*, at zero, rather than
-unpriced. See [MODELS_CONFIG.md](MODELS_CONFIG.md) and [ROUTING_METRICS.md](ROUTING_METRICS.md).
+Prices come from the `pricing` block of the provider in `models-config.json` (USD per 1M
+tokens; a model‑level block is inherited by the providers that lack one), so a self-hosted provider
+configured with `"input": 0, "output": 0` is *priced*, at zero, rather than unpriced. See
+[MODELS_CONFIG.md](MODELS_CONFIG.md) and [ROUTING_METRICS.md](ROUTING_METRICS.md).
 
 ---
 

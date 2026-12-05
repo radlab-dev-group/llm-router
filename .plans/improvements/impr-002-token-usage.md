@@ -36,6 +36,13 @@ strumienie), `core/auth/{middleware,policies/engine,policies/model}.py`,
 5. **Testy ledgerra na fake Redis** zamiast realnego (§6) — wzorzec
    `FakeRedis` z `test_rate_limiter.py`; realny Redis nie daje nic ponad to, a
    wymagałby skip w CI.
+6. **Cennik pisany per provider** (doprecyzowanie D1) — oba configi przykładowe
+   mają blok `pricing` na **każdym** providerze, nie na modelu. Powód: model ma
+   wielu providerów i każdy rozlicza się inaczej (API z cennikiem, EU z dopłatą,
+   vLLM za zero), a router billuje tego, który odpowiedział — cennik wpisany per
+   model byłby tylko średnią z jego providerów.  Dziedziczenie model→provider
+   zostaje jako skrót ("wszyscy moi providerzy kosztują tyle samo") i nigdy nie
+   nadpisuje bloku providera. Pilnuje tego `test_one_model_priced_per_provider`.
 
 **Docs (sekcja 7 — wszystkie):** `MODELS_CONFIG.md` (wiersz + sekcja + tabela
 cenników), `ROUTING_METRICS.md` (sekcja C → `llm_router_cost_usd_total`),

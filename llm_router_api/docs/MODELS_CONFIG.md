@@ -20,10 +20,11 @@ Having a single source of truth for model definitions makes it easy to:
 {
   "<model_type>": {               # e.g. "google_models", "openai_models", "qwen_models"
     "<model_name>": {            # full identifier used by the router, e.g. "google/gemma-3-12b-it"
-      "pricing": { … }           # optional price list, USD per 1M tokens (see below)
-      "providers": [ … ],        # primary providers (used for normal traffic)
+      "providers": [ … ],        # primary providers (used for normal traffic);
+                                 # each one may carry its own "pricing" block
       "providers_sleep": [ … ]   # optional low‑priority providers (used when others are busy)
       "fallback_model": "…"      # optional model used when no provider can serve this one
+      "pricing": { … }           # optional price list, inherited by providers without one
     },
     …
   },
@@ -36,13 +37,14 @@ Having a single source of truth for model definitions makes it easy to:
 
 * **Model type** – a top‑level key grouping models that share the same provider‑type logic.
 * **Model name** – the identifier that appears in API calls (`model` field).
-* **`pricing`** (optional) – price list of the model in USD per 1M tokens; providers
-  without one inherit it. See [💰 `pricing`](#-pricing-price-list).
 * **`providers`** – a list of dictionaries, each describing a concrete endpoint.
 * **`providers_sleep`** (optional) – “sleeping” providers that are only used when all primary providers are unavailable
   or overloaded.
 * **`fallback_model`** (optional) – name of another **active** model that takes over when no provider of this model can
   serve the request. See [Fallback model](#-fallback_model-model-level).
+* **`pricing`** (optional) – price list in USD per 1M tokens. It belongs on the **provider** (a model may have
+  several, each billed differently); a model‑level block is inherited by the providers that lack one.
+  See [💰 `pricing`](#-pricing-price-list).
 * **`active_models`** – the only place where a model is marked as *active*. If a model is missing here, the router will
   ignore it even if it is present in the rest of the file.
 
@@ -66,27 +68,29 @@ Having a single source of truth for model definitions makes it easy to:
 | `tool_calling` | `bool`                    | Whether the provider supports tool‑calling (function calling).                                                                      | `true`                          |
 | `is_embedding` | `bool`                    | Whether the model is an embedding model (determines use of embedding endpoints).                                                    | `true`                          |
 | `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
-| `pricing`      | `object` (optional)    | Price list of this provider, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. Keys: `input`, `output` (either may be omitted, e.g. for embedding models) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
+| `pricing`      | `object` (optional)    | Price list **of this provider**, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. It sits on the provider because a model is usually served by several of them and each bills differently; a model‑level block is inherited by the providers that lack one. Keys: `input`, `output` (either may be omitted, e.g. for embedding models) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
 
 ### 💰 `pricing` (price list)
 
-The cost of a request is `tokens / 1_000_000 * price`, per direction. Two places
-can carry the block, and the more specific one wins:
-
-* **model level** — `"pricing": {…}` next to `providers`. The default: one price
-  list per model, inherited by every provider that does not state its own (both
-  `providers` and `providers_sleep`).
-* **provider level** — inside one `providers` / `providers_sleep` entry, for a
-  provider whose price differs (an EU‑residency deployment, a different region,
-  a reserved‑capacity contract).
+The cost of a request is `tokens / 1_000_000 * price`, per direction, and the block
+belongs **on the provider**. A model is normally served by several of them and each
+one bills differently — an API key with a published price, a reserved‑capacity
+contract, an EU deployment at a premium, a self‑hosted box at zero — and the router
+bills the provider that *actually answered*, so a failover leg to a cheaper provider
+is cheaper in the numbers too. Pricing the model instead would only ever price
+the average of its providers.
 
 ```json
 {
   "aws_models": {
     "aws/claude-sonnet-4": {
-      "pricing": { "input": 3.0, "output": 15.0 },
       "providers": [
-        { "id": "bedrock-us", "api_type": "bedrock", "api_host": "..." },
+        {
+          "id": "bedrock-us",
+          "api_type": "bedrock",
+          "api_host": "https://bedrock-runtime.us-east-1.amazonaws.com",
+          "pricing": { "input": 3.0, "output": 15.0 }
+        },
         {
           "id": "bedrock-eu",
           "api_type": "bedrock",
@@ -94,24 +98,28 @@ can carry the block, and the more specific one wins:
           "pricing": { "input": 3.3, "output": 16.5 }
         }
       ],
-      "providers_sleep": []
-    }
-  },
-  "openai_models": {
-    "gpt-oss:120b": {
-      "pricing": { "input": 0, "output": 0 },
-      "providers": [
+      "providers_sleep": [
         {
-          "id": "gpt-oss-vllm-71:7000",
-          "api_type": "vllm",
-          "api_host": "http://192.168.100.71:7000"
+          "id": "vertex-cache",
+          "api_type": "vertex_ai",
+          "api_host": "https://europe-central2-aiplatform.googleapis.com",
+          "pricing": { "input": 0.3, "output": 2.5 }
         }
-      ],
-      "providers_sleep": []
+      ]
     }
   }
 }
 ```
+
+* **The provider's own block wins.** Nothing is merged into it — it replaces the
+  price list wholesale, direction by direction.
+* **A model‑level block is the shorthand**, not the requirement: `"pricing": {…}`
+  next to `providers` is inherited by every provider that does not state its own
+  (both `providers` and `providers_sleep`). Use it when all of them cost the same;
+  it never overrides a provider that does.
+* **The two shipped example configs price every provider**, so adding a provider to
+  a model means copying the block — a new provider with no price would otherwise
+  report tokens and no cost.
 
 Notes worth knowing:
 
@@ -124,8 +132,8 @@ Notes worth knowing:
   `"pricing": { "input": 0.02 }` is complete — the missing direction contributes
   nothing rather than being an error.
 * **A price list is not validated against the provider.** A typo in the config is
-  a wrong invoice, so copy the numbers from the provider's price page and keep
-  them next to the model they belong to.
+  a wrong invoice, so copy the numbers from the provider's price page and put them
+  next to the provider they were published for.
 * **Where the numbers end up:** `llm_router_cost_usd_total{model_name, direction,
   provider_type, provider_id}` for the aggregates, the per‑key ledger in Redis
   (`GET /api/usage`, `llm-router usage show`) for "what did this key spend this

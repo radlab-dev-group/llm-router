@@ -106,9 +106,10 @@ class ApiModelConfig:
                 model_config = models_json[m_type][m_name]
                 if self.MODEL_PROVIDERS_KEY not in model_config:
                     raise KeyError(f"{m_type}:{m_name} has no providers!")
-                # A model-level ``pricing`` is the fallback for providers that
-                # do not price themselves.  The merge happens here, once, so
-                # everything downstream reads the price off a provider dict —
+                # ``pricing`` is a provider property (each provider of a model
+                # may bill differently); a model-level block is only inherited
+                # by the providers that lack one.  The merge happens here, once,
+                # so everything downstream reads the price off a provider dict —
                 # which is the only shape the load-balancing strategy hands
                 # back at request time.
                 ProviderPricing.inherit_into_model(model_config)

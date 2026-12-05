@@ -247,7 +247,7 @@ with `?period=2026-11`), adds a `budget` block for the caller's own view, and is
 | `requests`             | Responses recorded for the key in the period                |
 | `input_tokens`         | Prompt tokens                                              |
 | `output_tokens`        | Completion tokens                                          |
-| `cost_usd`             | Cost from the model's `pricing` block (0 when unpriced)     |
+| `cost_usd`             | Cost from the answering provider's `pricing` block (0 when unpriced) |
 | `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`        |
 | `by_model`             | Fleet-wide per-model roll-up (skip with `?by_model=false`)  |
 | `backend`              | `redis` or `memory` (no auth Redis configured)              |

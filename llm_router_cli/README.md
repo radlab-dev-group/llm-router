@@ -255,9 +255,10 @@ google_gemma-3         2     120  $0.2500
 | `--json`             | Print the raw snapshot instead of the table                           |
 | `--redis-host/-port/-db/-password/-protocol` | Connection of the ledger; each falls back to the matching `LLM_ROUTER_AUTH_REDIS_*` variable |
 
-Costs come from the `pricing` block of `models-config.json` (USD per 1M tokens) — a self-hosted
-provider configured as `"input": 0, "output": 0` reports `$0.0000`, while a model with no `pricing`
-at all has no cost to report. See
+Costs come from the `pricing` block of the provider that answered in `models-config.json` (USD per
+1M tokens; a model-level block is inherited by providers that lack one) — a self-hosted provider
+configured as `"input": 0, "output": 0` reports `$0.0000`, while a provider with no `pricing` at all
+has no cost to report. See
 [MODELS_CONFIG.md](../llm_router_api/docs/MODELS_CONFIG.md).
 
 Without a Redis host the command fails with `No Redis host for the usage ledger` rather than
