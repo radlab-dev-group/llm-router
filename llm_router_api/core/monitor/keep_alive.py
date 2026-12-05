@@ -97,8 +97,9 @@ class KeepAlive:
         provider, api_model_name = self._find_provider(req.model_name, req.host)
         if not provider:
             self._logger.error(
-                f"[keep-alive] provider not found "
-                f"for model={req.model_name} host={req.host}"
+                "[keep-alive] provider not found for model=%s host=%s",
+                req.model_name,
+                req.host,
             )
             return
 

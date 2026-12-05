@@ -257,7 +257,7 @@ class RedisProviderMonitor:
             if availability_keys:
                 self._redis_client.delete(*availability_keys)
         except Exception as e:
-            self.logger.error(f"Failed to clear Redis buffers: {e}")
+            self.logger.error("Failed to clear Redis buffers: %s", e)
 
     #: Real health‑check ping path per provider ``api_type``.
     #:

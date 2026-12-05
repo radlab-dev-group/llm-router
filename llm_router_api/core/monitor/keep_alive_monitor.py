@@ -187,7 +187,7 @@ class KeepAliveMonitor:
         for key in self.redis_client.scan_iter(
             match=f"{self._redis_prefix}:provider:*"
         ):
-            self.logger.debug(f"[keep-alive-monitor] deleting {key}")
+            self.logger.debug("[keep-alive-monitor] deleting %s", key)
             self.redis_client.delete(key)
 
         self.logger.debug(
