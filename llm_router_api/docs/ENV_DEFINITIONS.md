@@ -545,7 +545,7 @@ Rate limiting is always applied when authentication is enabled:
 | Variable                     | Default        | Description                                              |
 |------------------------------|----------------|----------------------------------------------------------|
 | `LLM_ROUTER_AUTH_KEY_PREFIX` | `sk-llmr-live` | Key prefix (like LiteLLM/OpenAI format).                 |
-| `LLM_ROUTER_AUTH_KEY_LENGTH` | `48`           | Entropy bytes for key generation (produces 64-char key). |
+| `LLM_ROUTER_AUTH_KEY_LENGTH` | `48`           | Entropy bytes for key generation. Keys are capped at bcrypt's 72-byte limit (13-char prefix + 59 base62 chars, ≈354 bits), so values above 44 all produce the same length. |
 
 ### Key rotation
 

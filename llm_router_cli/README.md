@@ -896,9 +896,9 @@ sk-llmr-live-aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdefABCDEF123456789
 | Property     | Value                                                                                  |
 |--------------|----------------------------------------------------------------------------------------|
 | Prefix       | `sk-llmr-live-` (configurable via `LLM_ROUTER_AUTH_KEY_PREFIX`)                        |
-| Entropy      | 48 bytes (384 bits) of CSPRNG entropy, configurable via `LLM_ROUTER_AUTH_KEY_LENGTH`   |
+| Entropy      | CSPRNG entropy, 48 bytes requested by default, configurable via `LLM_ROUTER_AUTH_KEY_LENGTH` |
 | Charset      | base62 (`a-zA-Z0-9`)                                                                   |
-| Total length | 77 chars by default (13-char prefix + 64 base62 chars; never fewer than 48 base62)     |
+| Total length | 72 chars (13-char prefix + 59 base62 chars, ≈354 bits; never fewer than 48 base62). The ceiling is bcrypt's 72-byte password limit — a longer key could not be hashed, and its tail would never be part of the credential, so `LLM_ROUTER_AUTH_KEY_LENGTH` above 44 yields the same length. |
 
 ---
 

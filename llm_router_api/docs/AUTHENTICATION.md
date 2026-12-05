@@ -225,10 +225,14 @@ sk-llmr-live-aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdefABCDEF123456789
 ```
 
 - **Prefix**: `sk-llmr-live-` (configurable via `LLM_ROUTER_AUTH_KEY_PREFIX`)
-- **Entropy**: 48 bytes (384 bits) from the system CSPRNG (configurable via `LLM_ROUTER_AUTH_KEY_LENGTH`)
+- **Entropy**: from the system CSPRNG; `LLM_ROUTER_AUTH_KEY_LENGTH` requests 48 bytes
+  by default
 - **Charset**: base62 (a-zA-Z0-9)
-- **Length**: one base62 character carries 6 bits, so 48 bytes produce a 64-character
-  secret; the base62 part is never shorter than 48 characters
+- **Length**: one base62 character carries 6 bits. bcrypt only ever looks at the first
+  72 bytes of a password, so a key is capped at that: 13 prefix + 59 base62 characters
+  (72 bytes, ≈354 bits), and the base62 part is never shorter than 48 characters.
+  Requesting more than 44 bytes of entropy produces the same 72-byte key — a longer
+  one could not be hashed at all, and its tail would never be part of the credential.
 - **Validation**: exact match on prefix + base62 length; trailing whitespace such as a
   final newline is rejected
 
