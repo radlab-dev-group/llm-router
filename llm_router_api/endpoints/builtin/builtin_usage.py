@@ -197,21 +197,43 @@ class Usage(EndpointWithHttpRequestI):
         Returns
         -------
         Optional[Dict[str, Any]]
-            ``{"monthly_tokens", "used", "remaining", "exceeded"}`` or ``None``.
+            ``{"monthly_tokens", "used", "remaining", "exceeded"}`` and, when
+            the policy declares a cost budget as well, the same four under
+            ``monthly_cost_usd`` / ``cost_used`` / ``cost_remaining`` /
+            ``cost_exceeded``.  ``None`` when the key has no budget at all.
         """
         if not has_request_context():
             return None
         total = getattr(g, "api_key_budget", None)
-        if not total:
+        cost_total = getattr(g, "api_key_budget_cost_usd", None)
+        if not total and cost_total is None:
             return None
         # Another key's report would show the *caller's* limit next to someone
         # else's usage — only the caller's own view may carry a budget.
         if requested and requested != caller_key_id:
             return None
-        used = int(getattr(g, "api_key_tokens_used", 0) or 0)
-        return {
-            "monthly_tokens": int(total),
-            "used": used,
-            "remaining": max(0, int(total) - used),
-            "exceeded": used >= int(total),
-        }
+
+        block: Dict[str, Any] = {}
+        if total:
+            used = int(getattr(g, "api_key_tokens_used", 0) or 0)
+            block.update(
+                {
+                    "monthly_tokens": int(total),
+                    "used": used,
+                    "remaining": max(0, int(total) - used),
+                    "exceeded": used >= int(total),
+                }
+            )
+        if cost_total is not None:
+            cost_used = float(getattr(g, "api_key_cost_used", 0.0) or 0.0)
+            block.update(
+                {
+                    "monthly_cost_usd": float(cost_total),
+                    "cost_used": round(cost_used, 6),
+                    "cost_remaining": round(
+                        max(0.0, float(cost_total) - cost_used), 6
+                    ),
+                    "cost_exceeded": cost_used >= float(cost_total),
+                }
+            )
+        return block

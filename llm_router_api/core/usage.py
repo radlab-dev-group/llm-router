@@ -12,8 +12,9 @@ Two destinations, on purpose:
   a label would be unbounded cardinality.
 * **this module** carries the per‑key ledger, in Redis when one is configured
   and in process memory otherwise.  It answers "how much has this key spent
-  this month", which is what ``budget_monthly_tokens`` is enforced against and
-  what ``/api/usage`` serves.
+  this month", which is what the two monthly budgets are enforced against —
+  ``budget_monthly_tokens`` and ``budget_monthly_cost_usd`` — and what
+  ``/api/usage`` serves.
 
 The ledger window is part of the key name (``…:{key_id}:{YYYY-MM}``), so a
 month rolls over by itself — no reset job, and the counters of an old period
@@ -30,7 +31,7 @@ import logging
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -375,6 +376,34 @@ class TokenUsageLedger:
         """
         snapshot = self.snapshot(key_id=key_id, period=period, with_models=False)
         return int(snapshot.get("total_tokens") or 0)
+
+    def used_totals(
+        self, key_id: str, period: Optional[str] = None
+    ) -> Tuple[int, float]:
+        """
+        Return the tokens *and* the cost the key used in *period*.
+
+        One read for both numbers: the budget gate needs the pair, and reading
+        the bucket twice would only ever widen the window between the two
+        halves of the check.
+
+        Parameters
+        ----------
+        key_id : str
+            Key id.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+
+        Returns
+        -------
+        Tuple[int, float]
+            ``(total_tokens, cost_usd)``, both ``0`` when nothing was recorded.
+        """
+        snapshot = self.snapshot(key_id=key_id, period=period, with_models=False)
+        return (
+            int(snapshot.get("total_tokens") or 0),
+            float(snapshot.get("cost_usd") or 0.0),
+        )
 
     def snapshot(
         self,

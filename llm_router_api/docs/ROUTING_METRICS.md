@@ -226,6 +226,21 @@ sum(increase(llm_router_cost_usd_total[7d])) / 7 * 30
 > [AUTHENTICATION.md](AUTHENTICATION.md#token-budget) for the budget gate that
 > reads the same numbers).
 
+**Per‑key budgets are two gauges**, published by the auth layer for keys whose
+policy declares a limit:
+
+```promql
+# How close a key is to its monthly token budget
+key_budget_usage_tokens / key_budget_usage_tokens
+
+# ... and to its monthly cost budget, in USD
+key_budget_usage_cost_usd / on(key_id) key_budget_usage_cost_usd
+```
+
+The `budget_total` label carries the limit, so `used / on(...) budget_total` is
+the fraction consumed; a key that declares only one of the two budgets emits
+only that gauge.
+
 ---
 
 ## D. Streaming & Response Format Metrics

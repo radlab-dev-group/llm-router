@@ -34,6 +34,15 @@ class EndpointPermission:
     tokens_used : Optional[int]
         Tokens the key had already used when the check ran (``None`` = the
         caller did not look).  This is what the budget was compared against.
+    budget_monthly_cost_usd : Optional[float]
+        Monthly cost budget of the key's policy (``None`` = no cost budget).
+        The second, independent limit: a key may be capped on tokens *or* on
+        money, and the two do not imply each other — 1M tokens of a local
+        vLLM cost nothing while 1M of an Opus deployment costs $75.
+    cost_used : Optional[float]
+        USD the key had already spent when the check ran (``None`` = the
+        caller did not look).  This is what the cost budget was compared
+        against.
     """
 
     method: str = "ANY"
@@ -44,6 +53,8 @@ class EndpointPermission:
     rate_limit: Optional[int] = None
     budget_monthly_tokens: Optional[int] = None
     tokens_used: Optional[int] = None
+    budget_monthly_cost_usd: Optional[float] = None
+    cost_used: Optional[float] = None
 
     def __post_init__(self) -> None:
         if self.allowed and self.allowed_models:
@@ -84,6 +95,10 @@ class EndpointPolicy:
         Monthly token budget in tokens (``None`` = no budget).
     budget_tokens_used : int
         Tokens used this period (synced from Redis).
+    budget_monthly_cost_usd : Optional[float]
+        Monthly cost budget in USD (``None`` = no cost budget).
+    budget_cost_used : float
+        USD spent this period (synced from the ledger).
     is_active : bool
         Whether the policy itself is active.
     metadata : Dict
@@ -98,6 +113,8 @@ class EndpointPolicy:
     model_whitelist: Optional[Tuple[str, ...]] = None
     budget_monthly_tokens: Optional[int] = None
     budget_tokens_used: int = 0
+    budget_monthly_cost_usd: Optional[float] = None
+    budget_cost_used: float = 0.0
     is_active: bool = True
     metadata: Dict = field(default_factory=dict)
 

@@ -181,8 +181,8 @@ reachable only if the key's policy explicitly grants the endpoint's permission *
    must be in the policy's `allowed_types`
 6. **IP whitelist** — if the policy sets `ip_whitelist`, the client IP (resolved per `LLM_ROUTER_TRUSTED_PROXIES`) must
    match
-7. **Token budget** — if the policy sets `budget_monthly_tokens`, the tokens the key has already
-   used this month (read from the usage ledger) must be below it. See
+7. **Monthly budgets** — if the policy sets `budget_monthly_tokens` and/or `budget_monthly_cost_usd`,
+   what the key has already used this month (read from the usage ledger) must be below it. See
    [Token budget](#token-budget)
 8. **Endpoint permission** — per-endpoint + per-model refinement
 9. **Rate limit** — sliding window check per key+IP
@@ -205,26 +205,37 @@ reachable only if the key's policy explicitly grants the endpoint's permission *
 
 ### Token budget
 
-A policy may cap what a key may spend in a month:
+A policy may cap what a key may spend in a month, **in tokens or in money** (or both):
 
 ```bash
 llm-router auth policy create team-a '{
   "can_access": true,
   "allowed_types": ["chat", "embedding"],
   "rate_limit": 120,
-  "budget_monthly_tokens": 50000000
+  "budget_monthly_tokens": 50000000,
+  "budget_monthly_cost_usd": 250.0
 }'
 llm-router auth key generate --policy team-a
 ```
 
-The check is the 7th step of the engine above: when `used >= budget_monthly_tokens` the request is
-denied with `403` / `endpoint_denied_by_policy`, exactly like any other policy miss.
+The check is the 7th step of the engine above: when `used >= budget_monthly_tokens` **or**
+`spent >= budget_monthly_cost_usd` the request is denied with `403` / `endpoint_denied_by_policy`,
+exactly like any other policy miss.
+
+Two limits rather than one, because tokens and dollars are not the same unit: 1M tokens served by
+a local vLLM cost nothing, 1M tokens of an Opus deployment cost $75. A key that should never run
+away with the meter sets both; a key that may use expensive models freely but not *too much of
+them* sets only the cost one. `0` is a limit (nothing may be spent), an absent block is no limit.
+
+Both fields are also read from `policy_override`, which the CLI writes — before, an override parsed
+key by key and silently dropped anything it did not know about.
 
 **What "used" means.** Not a field of the key record — the **usage ledger** in the auth Redis
 (`llm-router:usage:<key_id>:<YYYY-MM>`), which every completed request adds to. The middleware
 reads it before the policy check, so:
 
-* it costs **one Redis round trip per authenticated request** (`HGET` on the current bucket);
+* it costs **one Redis round trip per authenticated request** (`HGET` on the current bucket) for
+  both dimensions at once — the tokens and the money of the same request must not straddle a write;
   a ledger that is off (`LLM_ROUTER_USAGE_TRACKING=false`) or unreachable skips the read and falls
   back to the stored `budget_tokens_used`, which is `0` unless something else increments it;
 * the month rolls over on its own — the period is part of the key name, so there is no reset job;
@@ -248,7 +259,7 @@ with `?period=2026-11`), adds a `budget` block for the caller's own view, and is
 | `input_tokens`         | Prompt tokens                                              |
 | `output_tokens`        | Completion tokens                                          |
 | `cost_usd`             | Cost from the answering provider's `pricing` block (0 when unpriced) |
-| `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`        |
+| `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`, plus `monthly_cost_usd` / `cost_used` / `cost_remaining` / `cost_exceeded` when the policy declares a cost budget |
 | `by_model`             | Fleet-wide per-model roll-up (skip with `?by_model=false`)  |
 | `backend`              | `redis` or `memory` (no auth Redis configured)              |
 
@@ -264,9 +275,12 @@ Auth metrics are registered when `LLM_ROUTER_USE_PROMETHEUS=true`:
 | `auth_latency_seconds`      | Histogram | `step`                   | Latency per auth step         |
 | `rate_limit_exceeded_total` | Counter   | `key_id`, `endpoint`     | Rate limit events             |
 | `key_budget_usage_tokens`   | Gauge     | `key_id`, `budget_total` | Token budget usage            |
+| `key_budget_usage_cost_usd` | Gauge     | `key_id`, `budget_total` | Cost budget usage, in USD     |
 
-`key_budget_usage_tokens` is published only for keys whose policy declares a budget, so it stays
-one series per budgeted key rather than one per key.
+Each gauge is published only for keys whose policy declares that budget, so each stays one series
+per budgeted key rather than one per key — and a key with only a cost budget does not emit a token
+series at all. They are two gauges rather than one with a `dimension` label because the units
+differ, and a `budget_total` label would otherwise mix tokens with dollars.
 
 ---
 

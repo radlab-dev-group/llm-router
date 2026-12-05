@@ -192,6 +192,23 @@ class TestMemoryLedger:
         ledger.record("k1", "m1", 10, 5, period="2026-12")
         assert ledger.used_tokens("k1", "2026-12") == 155
 
+    def test_used_totals_returns_tokens_and_cost(self):
+        """The pair the budget gate reads — one ledger read, two units."""
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 100, 40, 0.5, period="2026-12")
+        ledger.record("k1", "m1", 10, 5, 0.25, period="2026-12")
+        assert ledger.used_totals("k1", "2026-12") == (155, 0.75)
+
+    def test_used_totals_agrees_with_the_two_single_readers(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 7, 3, 1.5, period="2026-12")
+        tokens, cost = ledger.used_totals("k1", "2026-12")
+        assert tokens == ledger.used_tokens("k1", "2026-12")
+        assert cost == ledger.snapshot(key_id="k1", period="2026-12")["cost_usd"]
+
+    def test_used_totals_of_an_unknown_key(self):
+        assert self._ledger().used_totals("nope", "2026-12") == (0, 0.0)
+
     def test_unknown_key_is_zero(self):
         ledger = self._ledger()
         assert ledger.used_tokens("nope", "2026-12") == 0

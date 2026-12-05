@@ -45,6 +45,8 @@ def _report(
     key_id: Optional[str] = None,
     budget: Optional[int] = None,
     tokens_used: int = 0,
+    cost_budget: Optional[float] = None,
+    cost_used: float = 0.0,
     monkeypatch: Any = None,
     ledger: Optional[TokenUsageLedger] = None,
 ) -> Dict[str, Any]:
@@ -61,6 +63,10 @@ def _report(
         ``budget_monthly_tokens`` of the calling key's policy.
     tokens_used : int
         Tokens the middleware already read for the budget block.
+    cost_budget : Optional[float]
+        ``budget_monthly_cost_usd`` of the calling key's policy.
+    cost_used : float
+        USD the middleware already read for the budget block.
     monkeypatch : Any
         pytest monkeypatch, used to swap the process‑wide ledger.
     ledger : Optional[TokenUsageLedger]
@@ -89,6 +95,9 @@ def _report(
             if budget is not None:
                 g.api_key_budget = budget
                 g.api_key_tokens_used = tokens_used
+            if cost_budget is not None:
+                g.api_key_budget_cost_usd = cost_budget
+                g.api_key_cost_used = cost_used
         out = endpoint.prepare_payload(params)
     finally:
         if context is not None:
@@ -252,6 +261,53 @@ class TestBudget:
     def test_absent_without_a_request_context(self, monkeypatch):
         """No request means no ``g``: the policy is not known, so no budget."""
         body = _report(monkeypatch=monkeypatch)
+        assert "budget" not in body
+
+    def test_cost_budget_joins_the_token_block(self, monkeypatch):
+        """Both limits declared: the same block, the second dimension added."""
+        body = _report(
+            key_id="k1",
+            budget=1_000_000,
+            tokens_used=123_456,
+            cost_budget=25.0,
+            cost_used=4.25,
+            monkeypatch=monkeypatch,
+        )
+        assert body["budget"] == {
+            "monthly_tokens": 1_000_000,
+            "used": 123_456,
+            "remaining": 876_544,
+            "exceeded": False,
+            "monthly_cost_usd": 25.0,
+            "cost_used": 4.25,
+            "cost_remaining": 20.75,
+            "cost_exceeded": False,
+        }
+
+    def test_a_cost_budget_alone_is_enough_for_a_block(self, monkeypatch):
+        body = _report(
+            key_id="k1", cost_budget=25.0, cost_used=30.0, monkeypatch=monkeypatch
+        )
+        assert body["budget"] == {
+            "monthly_cost_usd": 25.0,
+            "cost_used": 30.0,
+            "cost_remaining": 0,
+            "cost_exceeded": True,
+        }
+
+    def test_a_zero_cost_budget_is_still_a_budget(self, monkeypatch):
+        """``0`` USD is a limit, not an absence — unlike an unset block."""
+        body = _report(key_id="k1", cost_budget=0.0, monkeypatch=monkeypatch)
+        assert body["budget"]["cost_exceeded"] is True
+
+    def test_cost_keys_absent_for_another_keys_report(self, monkeypatch):
+        body = _report(
+            params={"key_id": "k2"},
+            key_id="k1",
+            cost_budget=25.0,
+            cost_used=1.0,
+            monkeypatch=monkeypatch,
+        )
         assert "budget" not in body
 
     def test_suppressed_when_another_key_is_reported(self, monkeypatch):

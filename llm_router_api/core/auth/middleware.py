@@ -154,9 +154,12 @@ class AuthMiddleware:
         # (never incremented) ``budget_tokens_used`` field of the record: the
         # ledger is what every completed request adds to.  Read before the
         # check, so the gate sees the state as of the last completed request —
-        # a handful of concurrent requests can therefore overshoot slightly.
+        # a handful of concurrent requests can therefore overshoot slightly
+        # (``LLM_ROUTER_USAGE_BUDGET_RESERVE`` reserves instead).  Both halves
+        # come from one ledger read: the tokens and the money of the same
+        # request must not straddle a write.
         budget_key_id = str(key_record.get("key_id") or key_id)
-        tokens_used = self._tokens_used(budget_key_id)
+        tokens_used, cost_used = self._usage_used(budget_key_id)
 
         permission: EndpointPermission = self._engine.resolve(
             key_record=key_record,
@@ -164,6 +167,7 @@ class AuthMiddleware:
             model_name=model_name,
             client_ip=client_ip,
             tokens_used=tokens_used,
+            cost_used=cost_used,
         )
 
         self._publish_budget(budget_key_id, permission)
@@ -372,12 +376,12 @@ class AuthMiddleware:
             )
         return None
 
-    def _tokens_used(self, key_id: str) -> Optional[int]:
+    def _usage_used(self, key_id: str) -> Tuple[Optional[int], Optional[float]]:
         """
-        Return the tokens *key_id* already used in the current month.
+        Return what *key_id* has used this month, in tokens and in USD.
 
-        ``None`` means "not looked up" (tracking off, no ledger) and lets the
-        policy engine fall back to the stored ``budget_tokens_used``.
+        ``None`` for either half means "not looked up" (tracking off, no
+        ledger) and lets the policy engine fall back to the stored counters.
 
         Parameters
         ----------
@@ -386,31 +390,38 @@ class AuthMiddleware:
 
         Returns
         -------
-        Optional[int]
-            Tokens used, or ``None``.
+        Tuple[Optional[int], Optional[float]]
+            ``(tokens_used, cost_used_usd)``, each ``None`` when the ledger
+            could not be read.
         """
         try:
             from llm_router_api.core.usage import get_usage_ledger
 
             ledger = get_usage_ledger()
             if not ledger.enabled:
-                return None
-            return ledger.used_tokens(key_id)
+                return None, None
+            tokens, cost = ledger.used_totals(key_id)
+            return tokens, cost
         except Exception as exc:  # a broken ledger must not block auth
             self.logger.debug("Usage lookup failed for key=%s: %s", key_id, exc)
-            return None
+            return None, None
 
     def _publish_budget(self, key_id: str, permission: EndpointPermission) -> None:
         """
-        Set the ``key_budget_usage_tokens`` gauge for a key with a budget.
+        Set the budget gauges for a key that declares a budget.
 
-        Only keys whose policy declares ``budget_monthly_tokens`` are published,
-        so the gauge stays one series per budgeted key instead of one per key.
+        Only keys whose policy declares a budget are published, so each gauge
+        stays one series per budgeted key instead of one per key.  The two
+        dimensions get their own series (``key_budget_usage_tokens`` /
+        ``key_budget_usage_cost_usd``) because they are different units, and a
+        key may declare either or both.
         """
-        total = getattr(permission, "budget_monthly_tokens", None)
-        if not total:
+        tokens_total = getattr(permission, "budget_monthly_tokens", None)
+        cost_total = getattr(permission, "budget_monthly_cost_usd", None)
+        if not tokens_total and cost_total is None:
             return
         used = int(getattr(permission, "tokens_used", 0) or 0)
+        cost_used = float(getattr(permission, "cost_used", 0.0) or 0.0)
         try:
             from flask import current_app, has_app_context
 
@@ -418,11 +429,18 @@ class AuthMiddleware:
                 return
             # Stashed for ``/api/usage``, which would otherwise have to resolve
             # the key's policy through the (async) key store to learn the limit.
-            g.api_key_budget = int(total)
-            g.api_key_tokens_used = used
+            if tokens_total:
+                g.api_key_budget = int(tokens_total)
+                g.api_key_tokens_used = used
+            if cost_total is not None:
+                g.api_key_budget_cost_usd = float(cost_total)
+                g.api_key_cost_used = cost_used
             metrics = current_app.extensions.get("auth_metrics")
             if metrics is not None:
-                metrics.set_budget(key_id, used, int(total))
+                if tokens_total:
+                    metrics.set_budget(key_id, used, int(tokens_total))
+                if cost_total is not None:
+                    metrics.set_budget_cost(key_id, cost_used, float(cost_total))
         except Exception as exc:  # metrics must never break auth
             self.logger.debug(
                 "Budget gauge publish failed for key=%s: %s", key_id, exc

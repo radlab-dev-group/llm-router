@@ -22,7 +22,7 @@ import os
 os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
-from typing import Any, Dict, List, Optional  # noqa: E402
+from typing import Any, Dict, List, Optional, Tuple  # noqa: E402
 
 from flask import Flask, g  # noqa: E402
 from prometheus_client import CollectorRegistry  # noqa: E402
@@ -189,19 +189,21 @@ class _Ledger:
         tokens: Optional[int] = 0,
         enabled: bool = True,
         broken: bool = False,
+        cost: float = 0.0,
     ) -> None:
         self.enabled = enabled
         self._tokens = tokens
+        self._cost = cost
         self._broken = broken
         self.asked: List[str] = []
 
-    def used_tokens(
+    def used_totals(
         self, key_id: str, period: Optional[str] = None
-    ) -> Optional[int]:
+    ) -> Tuple[int, float]:
         if self._broken:
             raise ConnectionError("redis is down")
         self.asked.append(key_id)
-        return self._tokens
+        return int(self._tokens or 0), float(self._cost)
 
 
 def _middleware(
@@ -230,6 +232,16 @@ def _gauge(
     """Read the budget gauge of one key out of *registry*."""
     return registry.get_sample_value(
         "key_budget_usage_tokens", {"key_id": key_id, "budget_total": str(total)}
+    )
+
+
+def _cost_gauge(
+    registry: CollectorRegistry, key_id: str = "key-test", total: float = 25.0
+) -> Optional[float]:
+    """Read the cost budget gauge of one key out of *registry*."""
+    return registry.get_sample_value(
+        "key_budget_usage_cost_usd",
+        {"key_id": key_id, "budget_total": str(total)},
     )
 
 
@@ -413,3 +425,190 @@ class TestBudgetPublishing:
             result = _middleware(ledger).get_auth_result(request)
         assert result.allowed is True
         assert _gauge(registry) == 7.0
+
+
+# ---------------------------------------------------------------------------
+# The second budget: money.
+# ---------------------------------------------------------------------------
+class TestCostBudgetGate:
+    """
+    ``budget_monthly_cost_usd`` is an independent limit.
+
+    Tokens and money are not the same unit — 1M tokens of a local vLLM cost
+    nothing while 1M of an Opus deployment costs $75 — so a policy may cap
+    either one, both, or neither, and each cap has to be able to deny on its
+    own.
+    """
+
+    def test_the_permission_carries_both_budgets(self):
+        engine = _engine(
+            _policy(budget_monthly_tokens=1000, budget_monthly_cost_usd=25.0)
+        )
+        permission = engine.resolve(
+            key_record=_record(),
+            endpoint_key=CHAT,
+            tokens_used=10,
+            cost_used=3.5,
+        )
+        assert permission.allowed is True
+        assert permission.budget_monthly_cost_usd == 25.0
+        assert permission.cost_used == 3.5
+
+    def test_a_key_that_spent_too_much_is_denied(self):
+        engine = _engine(_policy(budget_monthly_cost_usd=25.0))
+        permission = engine.resolve(
+            key_record=_record(), endpoint_key=CHAT, cost_used=25.0
+        )
+        assert permission.allowed is False
+
+    def test_a_key_just_under_the_cost_budget_is_allowed(self):
+        engine = _engine(_policy(budget_monthly_cost_usd=25.0))
+        permission = engine.resolve(
+            key_record=_record(), endpoint_key=CHAT, cost_used=24.999
+        )
+        assert permission.allowed is True
+
+    def test_a_cost_budget_alone_denies_without_a_token_budget(self):
+        """No ``budget_monthly_tokens``: tokens are unlimited, money is not."""
+        engine = _engine(_policy(budget_monthly_cost_usd=10.0))
+        permission = engine.resolve(
+            key_record=_record(),
+            endpoint_key=CHAT,
+            tokens_used=10_000_000,
+            cost_used=10.0,
+        )
+        assert permission.allowed is False
+
+    def test_either_budget_can_deny_on_its_own(self):
+        policy = _policy(budget_monthly_tokens=1000, budget_monthly_cost_usd=25.0)
+        by_tokens = _engine(policy).resolve(
+            key_record=_record(), endpoint_key=CHAT, tokens_used=1000, cost_used=1.0
+        )
+        by_cost = _engine(policy).resolve(
+            key_record=_record(), endpoint_key=CHAT, tokens_used=1, cost_used=25.0
+        )
+        under_both = _engine(policy).resolve(
+            key_record=_record(), endpoint_key=CHAT, tokens_used=999, cost_used=24.0
+        )
+        assert by_tokens.allowed is False
+        assert by_cost.allowed is False
+        assert under_both.allowed is True
+
+    def test_the_stored_counter_is_the_fallback(self):
+        policy = _policy(budget_monthly_cost_usd=25.0, budget_cost_used=30.0)
+        permission = _engine(policy).resolve(key_record=_record(), endpoint_key=CHAT)
+        assert permission.allowed is False
+
+    def test_an_override_can_set_a_cost_budget(self):
+        """A partial override used to drop every field it did not know."""
+        engine = PermissionEngine()
+        policy = engine._parse_override(
+            {
+                "rate_limit": 30,
+                "budget_monthly_tokens": 5000,
+                "budget_monthly_cost_usd": "12.5",
+                "model_whitelist": ["gpt-4o"],
+            }
+        )
+        assert policy.rate_limit == 30
+        assert policy.budget_monthly_tokens == 5000
+        assert policy.budget_monthly_cost_usd == 12.5
+        assert policy.model_whitelist == ("gpt-4o",)
+        assert policy.ip_whitelist is None
+
+
+class TestCostBudgetMiddleware:
+    """The middleware reads the money the same way it reads the tokens."""
+
+    def test_a_key_that_spent_too_much_is_denied(self, monkeypatch):
+        ledger = _Ledger(tokens=1, cost=25.0)
+        result = _authorize(
+            _middleware(ledger, policy=_policy(budget_monthly_cost_usd=25.0)),
+            ledger,
+            monkeypatch,
+        )
+        assert result.allowed is False
+        assert result.reason == "endpoint_denied_by_policy"
+
+    def test_one_ledger_read_serves_both_budgets(self, monkeypatch):
+        """Tokens and money come from the same read, not two."""
+        ledger = _Ledger(tokens=10, cost=2.0)
+        _authorize(
+            _middleware(ledger, policy=_policy(budget_monthly_cost_usd=25.0)),
+            ledger,
+            monkeypatch,
+        )
+        assert ledger.asked == ["key-test"]
+
+    def test_the_cost_gauge_is_set(self, monkeypatch):
+        ledger = _Ledger(tokens=10, cost=4.25)
+        registry = CollectorRegistry()
+        app = Flask("budget-test")
+        app.extensions["auth_metrics"] = AuthMetrics(registry=registry)
+        monkeypatch.setattr(usage_module, "get_usage_ledger", lambda: ledger)
+        middleware = _middleware(
+            ledger, policy=_policy(budget_monthly_cost_usd=25.0)
+        )
+        request = FakeRequest(
+            path="/v1/chat/completions", method="POST", headers=_bearer()
+        )
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+        assert _cost_gauge(registry) == 4.25
+
+    def test_g_carries_the_cost_budget(self, monkeypatch):
+        ledger = _Ledger(tokens=10, cost=4.25)
+        monkeypatch.setattr(usage_module, "get_usage_ledger", lambda: ledger)
+        app = Flask("budget-test")
+        middleware = _middleware(
+            ledger, policy=_policy(budget_monthly_cost_usd=25.0)
+        )
+        request = FakeRequest(
+            path="/v1/chat/completions", method="POST", headers=_bearer()
+        )
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+            assert g.api_key_budget_cost_usd == 25.0
+            assert g.api_key_cost_used == 4.25
+            # The token budget was never declared, so its gauge stays unset.
+            assert getattr(g, "api_key_budget", None) is None
+            assert getattr(g, "api_key_tokens_used", None) is None
+
+    def test_a_cost_budget_alone_leaves_the_token_gauge_unset(self, monkeypatch):
+        """One series per declared dimension, not one sparse gauge."""
+        ledger = _Ledger(tokens=10, cost=1.0)
+        registry = CollectorRegistry()
+        app = Flask("budget-test")
+        app.extensions["auth_metrics"] = AuthMetrics(registry=registry)
+        monkeypatch.setattr(usage_module, "get_usage_ledger", lambda: ledger)
+        middleware = _middleware(
+            ledger, policy=_policy(budget_monthly_cost_usd=25.0)
+        )
+        request = FakeRequest(
+            path="/v1/chat/completions", method="POST", headers=_bearer()
+        )
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+        assert (
+            registry.get_sample_value(
+                "key_budget_usage_tokens",
+                {"key_id": "key-test", "budget_total": "1000"},
+            )
+            is None
+        )
+
+    def test_a_real_ledger_cost_reaches_the_gate(self, monkeypatch):
+        """Recorded cost, priced by the ledger, decides the gate."""
+        real = TokenUsageLedger(redis_client=None)
+        real.record("key-test", "aws/claude-4-opus", 1_000_000, 0, cost_usd=15.0)
+        middleware = _middleware(real, policy=_policy(budget_monthly_cost_usd=25.0))
+        assert _authorize(middleware, real, monkeypatch).allowed is True
+
+        real.record("key-test", "aws/claude-4-opus", 0, 0 + 1, cost_usd=10.0)
+        assert _authorize(middleware, real, monkeypatch).allowed is False
