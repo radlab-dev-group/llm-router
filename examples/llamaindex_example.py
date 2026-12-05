@@ -219,11 +219,6 @@ if __name__ == "__main__":
     print("-" * 80)
     examples.streaming_example()
 
-    # TODO:
-    # print("\n3. RAG Example")
-    # print("-" * 80)
-    # examples.rag_example()
-
     print("\n4. Multi‑Model Example")
     print("-" * 80)
     examples.multi_model_example()
