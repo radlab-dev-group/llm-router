@@ -14,6 +14,12 @@
 # suites run in one pytest process and the TOTAL over [tool.coverage.run]
 # sources may not drop below it.  Raise it only after deliberate coverage work
 # - unlike the findings above, this number may only ever go up.
+# PYLINT_llm_router_api is deliberately left at 10 rather than banked down to
+# what the newest pylint reports.  pylint 4 stopped flagging E1123 (the gnupg
+# `homedir` constructor) and reports 9 for llm_router_api, while pylint 3 still
+# reports 10; contributors run the gate on whichever release they happen to have
+# installed, and recording 9 would hard-fail every pylint 3 run.  Lower it once
+# CI and the local checkers agree on a single number.
 BANDIT_llm_router_api=10
 BANDIT_llm_router_cli=17
 BANDIT_llm_router_lib=0

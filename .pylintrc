@@ -503,6 +503,22 @@ disable=raw-checker-failed,
         missing-module-docstring,
         missing-class-docstring,
 
+        # Too many positional arguments. Pylint 4 turned this on by default; in
+        # pylint 3 the same id was a reserved stub that never fired
+        # (pylint-dev/pylint#9099), which is why the baselines in
+        # scripts/lint-baselines.txt were recorded without it. Honouring it would
+        # mean reworking ~62 signatures — mostly the streaming path in
+        # core/stream_handler.py — for a style preference, so the project opts out
+        # explicitly instead of letting a tool release redefine what "passing"
+        # means. Revisit if the streaming helpers are ever re-modelled as
+        # objects/keyword-only parameters anyway.
+        #
+        # The numeric id, not the symbol: pylint 3 spelled this message
+        # `too-many-positional`, pylint 4 renamed it to
+        # `too-many-positional-arguments`, and naming either one makes the other
+        # release reject the config with W0012.
+        R0917,
+
 # Enable the message, report, category or checker with the given id(s). You can
 # either give multiple identifier separated by comma (,) or put this option
 # multiple time (only on the command line, not in the configuration file where
