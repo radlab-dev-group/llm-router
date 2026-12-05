@@ -46,6 +46,7 @@ The LLM‑Router project is split across five dedicated repositories:
 | **Dynamic model handling**          | `ModelHandler` loads model definitions at runtime and resolves the appropriate provider per request.                                                                                                                                        |
 | **Pluggable endpoint architecture** | Automatic discovery and registration of all concrete `EndpointI` implementations via `EndpointAutoLoader`.                                                                                                                                  |
 | **Prometheus metrics integration**  | Optional `/metrics` endpoint for latency, error counts, and provider usage statistics.                                                                                                                                                      |
+| **Token usage & cost accounting**    | Every answer is counted, streamed or not: `llm_router_tokens_total` plus `llm_router_cost_usd_total` priced from a `pricing` block in `models-config.json` (USD per 1M tokens), and a per-key ledger in Redis that answers *what has this key spent this month* — `GET /api/usage`, `llm-router usage show`, and the `budget_monthly_tokens` gate that reads the same numbers. |
 | **Docker & Kubernetes ready**       | Dockerfile (non‑root user) and Helm charts for containerised deployment.                                                                                                                                                                    |
 
 ---
@@ -332,8 +333,8 @@ minute. Returns `Retry-After` on 429 responses and exposes Prometheus metrics.
 
 ## 🖥️ CLI Reference
 
-The `llm-router` package provides a command-line tool for managing API keys, policies, rate-limit presets, and
-anonymizing text. A full command reference is available here:
+The `llm-router` package provides a command-line tool for managing API keys, policies, rate-limit presets,
+anonymizing text and reading the token usage ledger. A full command reference is available here:
 
 ➡️ **[CLI Command Reference](llm_router_cli/README.md)**
 
@@ -502,6 +503,7 @@ class hierarchy, `run_ep` lifecycle, payload hooks, guardrail/masking controls, 
 |-----------------------------------------|--------|--------------------------------------------|-------------------------------------------------------------------|
 | `/api/ping`                             | GET    | ❌ Requires `builtin` permission           | Health‑check (registered under `LLM_ROUTER_EP_PREFIX`)            |
 | `/api/version`                          | GET    | ❌ Requires `builtin` permission           | Return router version (used by the SDK)                             |
+| `/api/usage`                            | GET    | ❌ Requires `builtin` permission           | Token usage and cost of the calling key, per month (`llm-router usage show` reads the same ledger) |
 | `/`                                     | GET    | ❌ Requires `chat` permission              | Ollama health endpoint                                             |
 | `/models`                               | GET    | ❌ Requires `chat` permission              | List OpenAI‑compatible models                                     |
 | `/health`                               | GET    | ✅ Public                                  | Router health check (no token)                                      |

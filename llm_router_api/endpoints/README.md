@@ -58,6 +58,11 @@ Everything else below needs a key once auth is on; the permission in brackets co
 - **GET** `/api/ping` – Simple health‑check → `{"status": true, "body": "pong", "stream": false}` (`builtin`).
 - **GET** `/api/version` – Return the router version → `{"version": "<semver>", "stream": false}` (`builtin`); this is the
   path `llm_router_lib` clients call.
+- **GET** `/api/usage` – Token usage and cost of the calling key for the current month →
+  `{"status": true, "body": {"requests": …, "input_tokens": …, "output_tokens": …, "cost_usd": …,
+  "by_model": […]}}` (`builtin`); `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.
+  The same ledger is what `llm-router usage show` reads and `budget_monthly_tokens` is enforced
+  against (see [AUTHENTICATION.md](../docs/AUTHENTICATION.md)).
 - **GET** `/api/tags` – List available Ollama model tags (`chat`).
 - **GET** `/api/v0/models` – List LM Studio models (`chat`).
 

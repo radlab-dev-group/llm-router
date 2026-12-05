@@ -181,7 +181,9 @@ reachable only if the key's policy explicitly grants the endpoint's permission *
    must be in the policy's `allowed_types`
 6. **IP whitelist** — if the policy sets `ip_whitelist`, the client IP (resolved per `LLM_ROUTER_TRUSTED_PROXIES`) must
    match
-7. **Token budget** — if the policy sets `budget_monthly_tokens`, usage must be below it
+7. **Token budget** — if the policy sets `budget_monthly_tokens`, the tokens the key has already
+   used this month (read from the usage ledger) must be below it. See
+   [Token budget](#token-budget)
 8. **Endpoint permission** — per-endpoint + per-model refinement
 9. **Rate limit** — sliding window check per key+IP
 
@@ -201,6 +203,55 @@ reachable only if the key's policy explicitly grants the endpoint's permission *
 > no access. Existing keys on `developer`/`admin` are unaffected; keys with
 > custom policies should be checked against their endpoint needs.
 
+### Token budget
+
+A policy may cap what a key may spend in a month:
+
+```bash
+llm-router auth policy create team-a '{
+  "can_access": true,
+  "allowed_types": ["chat", "embedding"],
+  "rate_limit": 120,
+  "budget_monthly_tokens": 50000000
+}'
+llm-router auth key generate --policy team-a
+```
+
+The check is the 7th step of the engine above: when `used >= budget_monthly_tokens` the request is
+denied with `403` / `endpoint_denied_by_policy`, exactly like any other policy miss.
+
+**What "used" means.** Not a field of the key record — the **usage ledger** in the auth Redis
+(`llm-router:usage:<key_id>:<YYYY-MM>`), which every completed request adds to. The middleware
+reads it before the policy check, so:
+
+* it costs **one Redis round trip per authenticated request** (`HGET` on the current bucket);
+  a ledger that is off (`LLM_ROUTER_USAGE_TRACKING=false`) or unreachable skips the read and falls
+  back to the stored `budget_tokens_used`, which is `0` unless something else increments it;
+* the month rolls over on its own — the period is part of the key name, so there is no reset job;
+* the read happens **before** the request is served, so a burst of concurrent requests can
+  overshoot the limit by whatever is in flight. It is a budget, not a mutex.
+
+**Reading it back.** The same numbers are what the client sees:
+
+```bash
+curl -H "Authorization: Bearer $KEY" http://localhost:8000/api/usage
+llm-router usage show --key-id key-abc --by-model
+```
+
+`GET /api/usage` reports the calling key by default (another key with `?key_id=`, a closed month
+with `?period=2026-11`), adds a `budget` block for the caller's own view, and is mapped to the
+`builtin` permission type — so a key needs `builtin` in its `allowed_types` to read it.
+
+| Field                  | Meaning                                                    |
+|------------------------|------------------------------------------------------------|
+| `requests`             | Responses recorded for the key in the period                |
+| `input_tokens`         | Prompt tokens                                              |
+| `output_tokens`        | Completion tokens                                          |
+| `cost_usd`             | Cost from the model's `pricing` block (0 when unpriced)     |
+| `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`        |
+| `by_model`             | Fleet-wide per-model roll-up (skip with `?by_model=false`)  |
+| `backend`              | `redis` or `memory` (no auth Redis configured)              |
+
 ---
 
 ## Prometheus Metrics
@@ -213,6 +264,9 @@ Auth metrics are registered when `LLM_ROUTER_USE_PROMETHEUS=true`:
 | `auth_latency_seconds`      | Histogram | `step`                   | Latency per auth step         |
 | `rate_limit_exceeded_total` | Counter   | `key_id`, `endpoint`     | Rate limit events             |
 | `key_budget_usage_tokens`   | Gauge     | `key_id`, `budget_total` | Token budget usage            |
+
+`key_budget_usage_tokens` is published only for keys whose policy declares a budget, so it stays
+one series per budgeted key rather than one per key.
 
 ---
 
@@ -439,4 +493,6 @@ export LLM_ROUTER_AUTH_VAULT_TOKEN=s.your-vault-token-here
 ## See Also
 
 - **[Rate Limiting](RATE_LIMITING.md)** — sliding-window rate limiting, configuration, and monitoring
+- **[Routing metrics](ROUTING_METRICS.md)** — `llm_router_tokens_total` / `llm_router_cost_usd_total`
+- **[Models config](MODELS_CONFIG.md)** — the `pricing` block the cost is computed from
 - **[Auditing subsystem](../core/auditor/README.md)** — tamper-evident audit logging

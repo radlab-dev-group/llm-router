@@ -20,6 +20,7 @@ Having a single source of truth for model definitions makes it easy to:
 {
   "<model_type>": {               # e.g. "google_models", "openai_models", "qwen_models"
     "<model_name>": {            # full identifier used by the router, e.g. "google/gemma-3-12b-it"
+      "pricing": { … }           # optional price list, USD per 1M tokens (see below)
       "providers": [ … ],        # primary providers (used for normal traffic)
       "providers_sleep": [ … ]   # optional low‑priority providers (used when others are busy)
       "fallback_model": "…"      # optional model used when no provider can serve this one
@@ -35,6 +36,8 @@ Having a single source of truth for model definitions makes it easy to:
 
 * **Model type** – a top‑level key grouping models that share the same provider‑type logic.
 * **Model name** – the identifier that appears in API calls (`model` field).
+* **`pricing`** (optional) – price list of the model in USD per 1M tokens; providers
+  without one inherit it. See [💰 `pricing`](#-pricing-price-list).
 * **`providers`** – a list of dictionaries, each describing a concrete endpoint.
 * **`providers_sleep`** (optional) – “sleeping” providers that are only used when all primary providers are unavailable
   or overloaded.
@@ -63,6 +66,87 @@ Having a single source of truth for model definitions makes it easy to:
 | `tool_calling` | `bool`                    | Whether the provider supports tool‑calling (function calling).                                                                      | `true`                          |
 | `is_embedding` | `bool`                    | Whether the model is an embedding model (determines use of embedding endpoints).                                                    | `true`                          |
 | `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
+| `pricing`      | `object` (optional)    | Price list of this provider, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. Keys: `input`, `output` (either may be omitted, e.g. for embedding models) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
+
+### 💰 `pricing` (price list)
+
+The cost of a request is `tokens / 1_000_000 * price`, per direction. Two places
+can carry the block, and the more specific one wins:
+
+* **model level** — `"pricing": {…}` next to `providers`. The default: one price
+  list per model, inherited by every provider that does not state its own (both
+  `providers` and `providers_sleep`).
+* **provider level** — inside one `providers` / `providers_sleep` entry, for a
+  provider whose price differs (an EU‑residency deployment, a different region,
+  a reserved‑capacity contract).
+
+```json
+{
+  "aws_models": {
+    "aws/claude-sonnet-4": {
+      "pricing": { "input": 3.0, "output": 15.0 },
+      "providers": [
+        { "id": "bedrock-us", "api_type": "bedrock", "api_host": "..." },
+        {
+          "id": "bedrock-eu",
+          "api_type": "bedrock",
+          "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
+          "pricing": { "input": 3.3, "output": 16.5 }
+        }
+      ],
+      "providers_sleep": []
+    }
+  },
+  "openai_models": {
+    "gpt-oss:120b": {
+      "pricing": { "input": 0, "output": 0 },
+      "providers": [
+        {
+          "id": "gpt-oss-vllm-71:7000",
+          "api_type": "vllm",
+          "api_host": "http://192.168.100.71:7000"
+        }
+      ],
+      "providers_sleep": []
+    }
+  }
+}
+```
+
+Notes worth knowing:
+
+* **Units are per 1M tokens**, not per token — the config stays readable and
+  matches the published price lists.
+* **`0` is a price.** A self‑hosted vLLM/Ollama provider is *priced at zero*, so
+  it emits `llm_router_cost_usd_total` with the value `0` and shows up in the
+  ledger as `$0.0000`. An absent block is different: no cost series at all.
+* **One direction is enough.** An embedding model has no completion tokens, so
+  `"pricing": { "input": 0.02 }` is complete — the missing direction contributes
+  nothing rather than being an error.
+* **A price list is not validated against the provider.** A typo in the config is
+  a wrong invoice, so copy the numbers from the provider's price page and keep
+  them next to the model they belong to.
+* **Where the numbers end up:** `llm_router_cost_usd_total{model_name, direction,
+  provider_type, provider_id}` for the aggregates, the per‑key ledger in Redis
+  (`GET /api/usage`, `llm-router usage show`) for "what did this key spend this
+  month", and `budget_monthly_tokens` in an auth policy for the gate. See
+  [ROUTING_METRICS.md](ROUTING_METRICS.md) and
+  [AUTHENTICATION.md](AUTHENTICATION.md).
+
+Prices used by the two shipped example configs (December 2025 / January 2026
+public price lists, USD per 1M tokens — **check your own region and contract**):
+
+| Model                                   | Input | Output | Source                                    |
+|-----------------------------------------|-------|--------|-------------------------------------------|
+| `gemini-2.5-flash-lite`                 | 0.10  | 0.40   | Google AI Studio pricing                  |
+| `gemini-3.1-flash-lite-preview`         | 0.25  | 1.50   | Google AI Studio pricing                  |
+| `gemini-2.5-flash` (Vertex)             | 0.30  | 2.50   | Vertex AI pricing                         |
+| `claude-sonnet-4`                       | 3.00  | 15.00  | Anthropic pricing                         |
+| `claude-4-opus`                         | 15.00 | 75.00  | Anthropic pricing                         |
+| `gpt-4o` (Azure OpenAI, global)         | 2.50  | 10.00  | Azure OpenAI pricing (EU: 2.75 / 11.00)   |
+| `gpt-3.5-turbo-0125`                    | 0.50  | 1.50   | OpenAI pricing                            |
+| `titan-embed-text-v2`                   | 0.02  | –      | Bedrock pricing (input only)              |
+| self‑hosted `vllm` / `ollama` / `llama.cpp` | 0.00 | 0.00 | your electricity bill                     |
 
 ### 🛟 `fallback_model` (model level)
 

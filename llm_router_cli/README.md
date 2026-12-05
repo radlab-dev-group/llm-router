@@ -3,7 +3,7 @@
 **Package:** `llm-router`
 **Entry points:**
 
-- `llm-router` — main CLI tool (auth, anonymizer, config, util, server, completion)
+- `llm-router` — main CLI tool (auth, anonymizer, config, util, server, usage, completion)
 
 ---
 
@@ -26,6 +26,7 @@ llm-router --version
 | `anonymizer run` | Anonymize text using a selectable algorithm                                       |
 | `util`           | Utility apps: `translate`, `genai-classifier`, `genai-data-augmentation`          |
 | `server`         | Manage the REST API server (`start` / `stop` / `status` / `list`), many instances |
+| `usage show`     | Token usage and cost per key, read from the ledger in Redis                        |
 | `completion`     | Generate / install shell tab-completion (`bash` / `zsh`)                          |
 
 ---
@@ -209,6 +210,58 @@ llm-router auth rate-limit apply <key-id> --preset pro --store memory
 ```bash
 llm-router auth rate-limit remove <key-id> [--store memory]
 ```
+
+---
+
+## `llm-router usage` — Token Usage & Cost
+
+Reads the **usage ledger** the router writes to (`llm-router:usage:<key_id>:<YYYY-MM>`) — the same
+numbers `GET /api/usage` serves and `budget_monthly_tokens` is enforced against. It connects to
+Redis **directly**, not through the running server: a usage report is exactly what you reach for
+when the server is the thing that is down, and no API key is needed to read your own counters.
+
+```bash
+llm-router usage show                      # this month, every key
+llm-router usage show --key-id key-abc     # one key
+llm-router usage show --period 2026-11     # a month that already closed
+llm-router usage show --by-model --json    # machine-readable
+```
+
+```
+Period: 2026-12   Backend: redis
+Key:    key-abc
+METRIC           VALUE
+-------------  -------
+requests             3
+input tokens       400
+output tokens       70
+total tokens       470
+cost           $8.5000
+
+Per model:
+model           requests  tokens     cost
+--------------  --------  ------  -------
+claude-4-opus          1     350  $8.2500
+google_gemma-3         2     120  $0.2500
+```
+
+### `show` — flags
+
+| Flag                 | Meaning                                                              |
+|----------------------|----------------------------------------------------------------------|
+| `--key-id ID`        | Report one key; every recorded key without it                         |
+| `--period YYYY-MM`   | Month to report (default: the current month, UTC)                     |
+| `--by-model`         | Also list the per-model roll-up rows (fleet-wide, not per key)        |
+| `--json`             | Print the raw snapshot instead of the table                           |
+| `--redis-host/-port/-db/-password/-protocol` | Connection of the ledger; each falls back to the matching `LLM_ROUTER_AUTH_REDIS_*` variable |
+
+Costs come from the `pricing` block of `models-config.json` (USD per 1M tokens) — a self-hosted
+provider configured as `"input": 0, "output": 0` reports `$0.0000`, while a model with no `pricing`
+at all has no cost to report. See
+[MODELS_CONFIG.md](../llm_router_api/docs/MODELS_CONFIG.md).
+
+Without a Redis host the command fails with `No Redis host for the usage ledger` rather than
+printing zeros: the in-memory ledger of a running server is not visible from here.
 
 ---
 
@@ -907,3 +960,5 @@ sk-llmr-live-aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdefABCDEF123456789
 - **[Authentication docs](../llm_router_api/docs/AUTHENTICATION.md)** — full auth architecture, seed files, deployment
   options
 - **[Rate Limiting docs](../llm_router_api/docs/RATE_LIMITING.md)** — sliding-window algorithm, monitoring, presets
+- **[Routing metrics docs](../llm_router_api/docs/ROUTING_METRICS.md)** — `llm_router_tokens_total`,
+  `llm_router_cost_usd_total` and the queries that turn them into spend

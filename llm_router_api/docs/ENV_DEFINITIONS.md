@@ -161,6 +161,30 @@ These variables are used **only by the router itself** (load balancing, provider
 
 ---
 
+## Token usage & cost variables
+
+Token accounting has two destinations: the Prometheus counters
+(`llm_router_tokens_total`, `llm_router_cost_usd_total`) and a **per-key ledger**
+in Redis that answers "what has this key spent this month" — the number
+`budget_monthly_tokens` is enforced against and `GET /api/usage` serves.
+
+| Variable                          | Default | Description                                                                                                                                                     |
+|-----------------------------------|---------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_USAGE_TRACKING`       | `true`  | Master switch for token accounting: the per-key ledger, the `usage` sniffing of streamed responses and the cost estimate. With it off, Prometheus still records tokens, but nothing is accumulated per key, so `budget_monthly_tokens` and `/api/usage` stay empty. |
+| `LLM_ROUTER_STREAM_INCLUDE_USAGE` | `true`  | Add `stream_options: {"include_usage": true}` to a **streamed** request, because OpenAI-compatible servers and vLLM omit `usage` from a stream unless asked. Only `openai`, `vllm` and `azure_openai` understand the field; the rest report usage on their own. A provider that rejects it can opt out with `provider_options.stream_options: false`. |
+| `LLM_ROUTER_USAGE_RETENTION_DAYS` | `40`    | Lifetime [days] of one usage bucket in Redis. The bucket name already carries the month (`llm-router:usage:<key_id>:<YYYY-MM>`), so this only decides how long the recent history stays readable — 40 days keeps the month that just ended. |
+
+The ledger lives in the **auth Redis** (`LLM_ROUTER_AUTH_REDIS_*`), the same store the key cache
+and the rate limiter use, and it degrades to process memory when no auth Redis is configured —
+which is why `llm-router usage show` needs `--redis-host` and `/api/usage` reports
+`"backend": "memory"` on a single-worker server.
+
+Prices come from the `pricing` block of `models-config.json` (USD per 1M tokens), so a
+self-hosted provider configured with `"input": 0, "output": 0` is *priced*, at zero, rather than
+unpriced. See [MODELS_CONFIG.md](MODELS_CONFIG.md) and [ROUTING_METRICS.md](ROUTING_METRICS.md).
+
+---
+
 ## Masking & Guardrail variables
 
 ### Payload masking

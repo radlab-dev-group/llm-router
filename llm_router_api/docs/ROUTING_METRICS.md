@@ -6,13 +6,13 @@ Enabling these metrics requires `LLM_ROUTER_USE_PROMETHEUS=true` and the `metric
 
 ## Overview
 
-The router tracks **10 new metrics** across four categories:
+The router tracks **11 metrics** across four categories:
 
 | Category           | Metrics | Purpose                                                               |
 |--------------------|---------|-----------------------------------------------------------------------|
 | Routing & Provider | 4       | Visibility into provider selection, latency, errors, and LB strategy  |
 | Pipeline Funnel    | 3       | Track how many requests pass through each pipeline stage              |
-| Token Usage        | 1       | Track input/output token consumption per model                        |
+| Token Usage        | 2       | Track input/output token consumption and its cost per model           |
 | Streaming & Format | 2       | Track streaming vs non-streaming distribution and payload conversions |
 
 ---
@@ -154,7 +154,7 @@ llm_router_retry_exhausted_total{model_name="gpt-oss:120b", last_error_code="503
 
 ---
 
-## C. Token Usage Metric
+## C. Token Usage & Cost Metrics
 
 ### `llm_router_tokens_total` *(Counter)*
 
@@ -169,15 +169,62 @@ llm_router_tokens_total{model_name="google/gemma-3-12b-it", direction="input", p
 llm_router_tokens_total{model_name="google/gemma-3-12b-it", direction="output", provider_type="vllm"} 45000
 ```
 
-**Use case:** Cost tracking and throughput analysis. Query example:
+**Use case:** Throughput analysis — how many tokens the router moves, per model and
+provider, and in which direction. Query example:
 
 ```promql
 # Total input tokens per model in last hour
 sum by (model_name) (rate(llm_router_tokens_total{direction="input"}[1h]))
-
-# Token cost estimation (approximate, adjust prices for your models)
-rate(llm_router_tokens_total{direction="input", model_name="google/gemma-3-12b-it"}[1h]) * 0.00000015 + rate(llm_router_tokens_total{direction="output", model_name="google/gemma-3-12b-it"}[1h]) * 0.0000006
 ```
+
+### `llm_router_cost_usd_total` *(Counter)*
+
+Cost of the tokens above, in **USD**, computed from the `pricing` block of the
+served model in `models-config.json` (USD per 1M tokens, see
+[MODELS_CONFIG.md](MODELS_CONFIG.md)). The router — not the dashboard — knows the
+price, so a query no longer has to hard‑code it.
+
+**Labels:** `model_name`, `direction` (`input` / `output`), `provider_type`, `provider_id`
+
+`provider_id` is the label that makes a failover leg billable to the provider that
+actually answered.
+
+**Only priced providers are counted.** A model without a `pricing` block emits
+tokens but no cost — which is the correct answer for a self‑hosted vLLM/Ollama
+provider on your own hardware (`"input": 0, "output": 0` says exactly that:
+priced, at zero).
+
+**Example output:**
+
+```
+llm_router_cost_usd_total{model_name="claude-sonnet-4", direction="input", provider_type="bedrock_converse", provider_id="bedrock-1"} 37.5
+llm_router_cost_usd_total{model_name="claude-sonnet-4", direction="output", provider_type="bedrock_converse", provider_id="bedrock-1"} 150.0
+llm_router_cost_usd_total{model_name="google/gemma-3-12b-it", direction="input", provider_type="vllm", provider_id="vllm-1"} 0
+```
+
+**Use case:** Spend tracking and per‑model unit economics. Query examples:
+
+```promql
+# USD spent per day, split by model
+sum by (model_name) (increase(llm_router_cost_usd_total[1d]))
+
+# USD per day, split by the provider that answered (failover legs bill separately)
+sum by (model_name, provider_id) (increase(llm_router_cost_usd_total[1d]))
+
+# Cost per 1k tokens of a model, to spot a provider that got more verbose
+sum(rate(llm_router_cost_usd_total{model_name="claude-sonnet-4"}[1h]))
+  / sum(rate(llm_router_tokens_total{model_name="claude-sonnet-4"}[1h])) * 1000
+
+# Monthly run rate, forecast from the last 7 days
+sum(increase(llm_router_cost_usd_total[7d])) / 7 * 30
+```
+
+> **Aggregates only.** `key_id` is deliberately not a label here: keys are created
+> and rotated per tenant, so such a label would be unbounded cardinality. The
+> per‑key view lives in the ledger in Redis and is served by `GET /api/usage`
+> and `llm-router usage show` (see
+> [AUTHENTICATION.md](AUTHENTICATION.md#token-budget) for the budget gate that
+> reads the same numbers).
 
 ---
 
