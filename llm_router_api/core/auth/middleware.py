@@ -150,13 +150,23 @@ class AuthMiddleware:
         model_name = self._get_model_name(request_obj)
         client_ip = self._get_client_ip(request_obj)
 
+        # The budget gate compares against the *ledger*, not against the
+        # (never incremented) ``budget_tokens_used`` field of the record: the
+        # ledger is what every completed request adds to.  Read before the
+        # check, so the gate sees the state as of the last completed request —
+        # a handful of concurrent requests can therefore overshoot slightly.
+        budget_key_id = str(key_record.get("key_id") or key_id)
+        tokens_used = self._tokens_used(budget_key_id)
+
         permission: EndpointPermission = self._engine.resolve(
             key_record=key_record,
             endpoint_key=endpoint_key,
             model_name=model_name,
             client_ip=client_ip,
-            tokens_used=None,
+            tokens_used=tokens_used,
         )
+
+        self._publish_budget(budget_key_id, permission)
 
         if not permission.allowed:
             self.logger.warning(
@@ -361,6 +371,62 @@ class AuthMiddleware:
                 headers={"Retry-After": str(result.retry_after)},
             )
         return None
+
+    def _tokens_used(self, key_id: str) -> Optional[int]:
+        """
+        Return the tokens *key_id* already used in the current month.
+
+        ``None`` means "not looked up" (tracking off, no ledger) and lets the
+        policy engine fall back to the stored ``budget_tokens_used``.
+
+        Parameters
+        ----------
+        key_id : str
+            Real key id from the key store record.
+
+        Returns
+        -------
+        Optional[int]
+            Tokens used, or ``None``.
+        """
+        try:
+            from llm_router_api.core.usage import get_usage_ledger
+
+            ledger = get_usage_ledger()
+            if not ledger.enabled:
+                return None
+            return ledger.used_tokens(key_id)
+        except Exception as exc:  # a broken ledger must not block auth
+            self.logger.debug("Usage lookup failed for key=%s: %s", key_id, exc)
+            return None
+
+    def _publish_budget(self, key_id: str, permission: EndpointPermission) -> None:
+        """
+        Set the ``key_budget_usage_tokens`` gauge for a key with a budget.
+
+        Only keys whose policy declares ``budget_monthly_tokens`` are published,
+        so the gauge stays one series per budgeted key instead of one per key.
+        """
+        total = getattr(permission, "budget_monthly_tokens", None)
+        if not total:
+            return
+        used = int(getattr(permission, "tokens_used", 0) or 0)
+        try:
+            from flask import current_app, has_app_context
+
+            if not has_app_context():
+                return
+            # Stashed for ``/api/usage``, which would otherwise have to resolve
+            # the key's policy through the (async) key store to learn the limit.
+            g.api_key_budget = int(total)
+            g.api_key_tokens_used = used
+            metrics = current_app.extensions.get("auth_metrics")
+            if metrics is not None:
+                metrics.set_budget(key_id, used, int(total))
+        except Exception as exc:  # metrics must never break auth
+            self.logger.debug(
+                "Budget gauge publish failed for key=%s: %s", key_id, exc
+            )
 
     def _update_last_used(self, key_record: dict) -> None:
         """

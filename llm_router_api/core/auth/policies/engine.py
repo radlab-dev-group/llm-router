@@ -42,6 +42,7 @@ _ENDPOINT_PERMISSION_MAP: Dict[str, str] = {
     "get:/": "chat",  # Ollama health endpoint
     "get:/api/ping": "builtin",  # Health‑check
     "get:/api/version": "builtin",  # Router version info
+    "get:/api/usage": "builtin",  # Token usage & cost of the calling key
     "get:/api/tags": "chat",  # Ollama model tags (prefix path)
     "get:/models": "chat",  # OpenAI‑compatible models list
     "get:/v1/models": "chat",  # OpenAI models v1 (not in default public path)
@@ -214,6 +215,8 @@ class PermissionEngine:
             requires_guardrail=perm.requires_guardrail,
             requires_masking=perm.requires_masking,
             rate_limit=policy.rate_limit if hasattr(policy, "rate_limit") else 60,
+            budget_monthly_tokens=policy.budget_monthly_tokens,
+            tokens_used=tokens_used,
         )
 
     @staticmethod

@@ -1,0 +1,299 @@
+"""
+Tests for :class:`llm_router_api.endpoints.builtin.builtin_usage.Usage`.
+
+The endpoint is a thin reader of the ledger, so the interesting behaviour is
+all in *whose* numbers are returned: the calling key by default, another key
+when ``key_id`` is given, and the budget block only for the caller's own view.
+``flask``'s request context is the switch that decides all three, so it is
+built explicitly here rather than driven through the WSGI app.
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
+os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
+
+from typing import Any, Dict, Optional  # noqa: E402
+
+from flask import Flask, g  # noqa: E402
+
+import llm_router_api.core.usage as usage_module  # noqa: E402
+from llm_router_api.core.usage import (  # noqa: E402
+    ANONYMOUS_KEY_ID,
+    TokenUsageLedger,
+)
+from llm_router_api.endpoints.builtin.builtin_usage import Usage  # noqa: E402
+
+PERIOD = "2026-12"
+
+_FLASK_APP = Flask("usage-endpoint-test")
+
+
+def _ledger() -> TokenUsageLedger:
+    """Return an in‑memory ledger with two keys and two models recorded."""
+    ledger = TokenUsageLedger(redis_client=None)
+    ledger.record("k1", "google/gemma-3", 100, 20, 0.25, period=PERIOD)
+    ledger.record("k1", "claude-4-opus", 300, 50, 8.25, period=PERIOD)
+    ledger.record("k2", "google/gemma-3", 7, 3, 0.0, period=PERIOD)
+    return ledger
+
+
+def _report(
+    params: Optional[Dict[str, Any]] = None,
+    key_id: Optional[str] = None,
+    budget: Optional[int] = None,
+    tokens_used: int = 0,
+    monkeypatch: Any = None,
+    ledger: Optional[TokenUsageLedger] = None,
+) -> Dict[str, Any]:
+    """
+    Call :meth:`Usage.prepare_payload` and return the body.
+
+    Parameters
+    ----------
+    params : Optional[Dict[str, Any]]
+        Query parameters to pass.
+    key_id : Optional[str]
+        Key the request authenticated as; ``None`` means *no request context*.
+    budget : Optional[int]
+        ``budget_monthly_tokens`` of the calling key's policy.
+    tokens_used : int
+        Tokens the middleware already read for the budget block.
+    monkeypatch : Any
+        pytest monkeypatch, used to swap the process‑wide ledger.
+    ledger : Optional[TokenUsageLedger]
+        Ledger to serve; a populated one when omitted.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The ``body`` of the response envelope.
+    """
+    if monkeypatch is not None:
+        monkeypatch.setattr(
+            usage_module,
+            "get_usage_ledger",
+            lambda: ledger if ledger is not None else _ledger(),
+        )
+
+    endpoint = Usage()
+    context = None
+    if key_id is not None:
+        context = _FLASK_APP.test_request_context("/api/usage")
+        context.push()
+    try:
+        if key_id is not None:
+            g.api_key_id = key_id
+            if budget is not None:
+                g.api_key_budget = budget
+                g.api_key_tokens_used = tokens_used
+        out = endpoint.prepare_payload(params)
+    finally:
+        if context is not None:
+            context.pop()
+    assert out["status"] is True
+    return out["body"]
+
+
+class TestEnvelope:
+    """The response shape the client sees."""
+
+    def test_status_and_summary_fields(self, monkeypatch):
+        body = _report(key_id="k1", monkeypatch=monkeypatch)
+        assert body["requests"] == 2
+        assert body["input_tokens"] == 400
+        assert body["output_tokens"] == 70
+        assert body["total_tokens"] == 470
+        assert body["cost_usd"] == 8.5
+        assert body["period"] == PERIOD
+        assert body["backend"] == "memory"
+        assert body["currency"] == "USD"
+
+    def test_direct_return_is_set(self, monkeypatch):
+        endpoint = Usage()
+        endpoint.prepare_payload(None)
+        assert endpoint.direct_return is True
+
+    def test_no_extra_fields_leak(self, monkeypatch):
+        body = _report(key_id="k1", monkeypatch=monkeypatch)
+        assert set(body) == {
+            "requests",
+            "input_tokens",
+            "output_tokens",
+            "total_tokens",
+            "cost_usd",
+            "period",
+            "key_id",
+            "backend",
+            "currency",
+            "by_model",
+        }
+
+
+class TestWhoseUsage:
+    """The calling key by default, another key on request, all keys anonymous."""
+
+    def test_caller_key_by_default(self, monkeypatch):
+        body = _report(key_id="k1", monkeypatch=monkeypatch)
+        assert body["key_id"] == "k1"
+        assert body["total_tokens"] == 470
+
+    def test_another_key_on_request(self, monkeypatch):
+        body = _report({"key_id": "k2"}, key_id="k1", monkeypatch=monkeypatch)
+        assert body["key_id"] == "k2"
+        assert body["total_tokens"] == 10
+
+    def test_blank_key_id_falls_back_to_the_caller(self, monkeypatch):
+        body = _report({"key_id": "   "}, key_id="k1", monkeypatch=monkeypatch)
+        assert body["key_id"] == "k1"
+
+    def test_no_request_context_reports_every_key(self, monkeypatch):
+        body = _report(monkeypatch=monkeypatch)
+        assert body["key_id"] == "*"
+        assert body["total_tokens"] == 480
+
+    def test_anonymous_caller_without_a_key_id(self, monkeypatch):
+        """Auth off: ``current_key_id`` is anonymous, so every key is summed."""
+        body = _report(key_id=ANONYMOUS_KEY_ID, monkeypatch=monkeypatch)
+        assert body["key_id"] == "*"
+
+    def test_a_period_can_be_requested(self, monkeypatch):
+        body = _report({"period": "2026-11"}, key_id="k1", monkeypatch=monkeypatch)
+        assert body["period"] == "2026-11"
+        assert body["requests"] == 0
+
+    def test_the_current_period_is_the_default(self, monkeypatch):
+        body = _report(key_id="k1", monkeypatch=monkeypatch)
+        assert body["period"] == usage_module.current_period()
+
+    def test_an_unknown_key_reads_as_zero(self, monkeypatch):
+        body = _report({"key_id": "nope"}, key_id="k1", monkeypatch=monkeypatch)
+        assert body["requests"] == 0
+        assert body["cost_usd"] == 0.0
+
+
+class TestByModel:
+    """The per‑model roll‑up, and the switch to skip it."""
+
+    def test_rows_are_included_by_default(self, monkeypatch):
+        rows = _report(key_id="k1", monkeypatch=monkeypatch)["by_model"]
+        assert [row["model"] for row in rows] == ["claude-4-opus", "google_gemma-3"]
+
+    def test_false_skips_the_rows(self, monkeypatch):
+        body = _report({"by_model": "false"}, key_id="k1", monkeypatch=monkeypatch)
+        assert "by_model" not in body
+
+    def test_zero_skips_the_rows(self, monkeypatch):
+        body = _report({"by_model": 0}, key_id="k1", monkeypatch=monkeypatch)
+        assert "by_model" not in body
+
+    def test_no_skips_the_rows(self, monkeypatch):
+        body = _report({"by_model": "NO"}, key_id="k1", monkeypatch=monkeypatch)
+        assert "by_model" not in body
+
+    def test_rows_are_fleet_wide_not_per_key(self, monkeypatch):
+        """A key with no usage yet still sees what the router spent in total."""
+        body = _report({"key_id": "fresh"}, key_id="fresh", monkeypatch=monkeypatch)
+        assert [row["model"] for row in body["by_model"]] == [
+            "claude-4-opus",
+            "google_gemma-3",
+        ]
+
+    def test_an_empty_ledger_has_no_rows(self, monkeypatch):
+        body = _report(
+            key_id="k1",
+            monkeypatch=monkeypatch,
+            ledger=TokenUsageLedger(redis_client=None),
+        )
+        assert body["by_model"] == []
+
+
+class TestBudget:
+    """The budget block, carried by the caller's own view only."""
+
+    def test_present_for_the_caller(self, monkeypatch):
+        body = _report(
+            key_id="k1",
+            budget=1_000_000,
+            tokens_used=123_456,
+            monkeypatch=monkeypatch,
+        )
+        assert body["budget"] == {
+            "monthly_tokens": 1_000_000,
+            "used": 123_456,
+            "remaining": 876_544,
+            "exceeded": False,
+        }
+
+    def test_exceeded_at_the_limit(self, monkeypatch):
+        body = _report(
+            key_id="k1", budget=1_000, tokens_used=1_000, monkeypatch=monkeypatch
+        )
+        assert body["budget"]["exceeded"] is True
+        assert body["budget"]["remaining"] == 0
+
+    def test_exceeded_over_the_limit(self, monkeypatch):
+        body = _report(
+            key_id="k1", budget=1_000, tokens_used=5_000, monkeypatch=monkeypatch
+        )
+        assert body["budget"]["remaining"] == 0
+        assert body["budget"]["exceeded"] is True
+
+    def test_absent_without_a_budget(self, monkeypatch):
+        body = _report(key_id="k1", budget=None, monkeypatch=monkeypatch)
+        assert "budget" not in body
+
+    def test_absent_for_a_zero_budget(self, monkeypatch):
+        body = _report(key_id="k1", budget=0, monkeypatch=monkeypatch)
+        assert "budget" not in body
+
+    def test_absent_without_a_request_context(self, monkeypatch):
+        """No request means no ``g``: the policy is not known, so no budget."""
+        body = _report(monkeypatch=monkeypatch)
+        assert "budget" not in body
+
+    def test_suppressed_when_another_key_is_reported(self, monkeypatch):
+        body = _report(
+            {"key_id": "k2"},
+            key_id="k1",
+            budget=1_000_000,
+            tokens_used=10,
+            monkeypatch=monkeypatch,
+        )
+        assert "budget" not in body
+
+    def test_kept_when_the_same_key_is_requested(self, monkeypatch):
+        body = _report(
+            {"key_id": "k1"},
+            key_id="k1",
+            budget=1_000_000,
+            tokens_used=10,
+            monkeypatch=monkeypatch,
+        )
+        assert body["budget"]["used"] == 10
+
+
+class TestRegistration:
+    """Route, method and policy wiring of the built‑in endpoint."""
+
+    def test_route_and_method(self):
+        endpoint = Usage()
+        assert endpoint.name == "usage"
+        assert endpoint.method == "GET"
+        assert endpoint._ep_types_str == ["builtin"]
+
+    def test_the_api_prefix_is_added(self):
+        """Unlike ``/api/ping``, this one is reachable under ``/api/usage``."""
+        assert Usage()._dont_add_api_prefix is False
+
+    def test_guardrail_and_masking_exemption(self):
+        endpoint = Usage()
+        assert endpoint.EP_DONT_NEED_GUARDRAIL_AND_MASKING is True
+        assert endpoint.REQUIRED_ARGS == []
+        assert endpoint.OPTIONAL_ARGS == ["key_id", "period", "by_model"]
+        assert endpoint.SYSTEM_PROMPT_NAME is None
+
+    def test_custom_ep_name(self):
+        assert Usage(ep_name="tokens").name == "tokens"

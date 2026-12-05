@@ -27,6 +27,13 @@ class EndpointPermission:
         Whether masking must be enforced.
     rate_limit : Optional[int]
         Per-endpoint rate limit in requests per minute (``None`` = use global default).
+    budget_monthly_tokens : Optional[int]
+        Monthly token budget of the key's policy (``None`` = no budget).
+        Carried on the permission so the caller can publish the budget gauge
+        without resolving the policy a second time.
+    tokens_used : Optional[int]
+        Tokens the key had already used when the check ran (``None`` = the
+        caller did not look).  This is what the budget was compared against.
     """
 
     method: str = "ANY"
@@ -35,6 +42,8 @@ class EndpointPermission:
     requires_guardrail: bool = True
     requires_masking: bool = False
     rate_limit: Optional[int] = None
+    budget_monthly_tokens: Optional[int] = None
+    tokens_used: Optional[int] = None
 
     def __post_init__(self) -> None:
         if self.allowed and self.allowed_models:
