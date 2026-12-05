@@ -399,6 +399,7 @@ in the `llm-router-plugins` repository.
 
 | Variable                                                  | Default  | Description                                                            |
 |-----------------------------------------------------------|----------|---------------------------------------------------------------------------|
+| `LLM_ROUTER_KNOWLEDGE_AGENTIC_INDEX_MASKING_ENABLED`      | `false`  | The worker masks every document with `FastMasker` before it indexes it. Off by default: the masker is a PII scrubber rather than a text normaliser, and on prose it is not neutral — an IBAN anchor reads a two-letter word as a country code and consumes the words behind it, so `must be screened by a specific external policy` is stored as one token, the mappings are discarded, and the hole is what the next agent reads. Turn it on where an indexed document may carry a secret and the damaged text is worth it. |
 | `LLM_ROUTER_KNOWLEDGE_AGENTIC_MAX_STREAM_LEN`             | `100000` | Length cap of the Redis event stream (`XADD MAXLEN ~`).                   |
 | `LLM_ROUTER_KNOWLEDGE_AGENTIC_DEDUP_TTL_SECONDS`          | `604800` | Episode dedup window in seconds (7 days).                                 |
 | `LLM_ROUTER_KNOWLEDGE_AGENTIC_MAX_PATCH_CHARS`            | `4000`   | Longest patch text admitted into one event.                               |
