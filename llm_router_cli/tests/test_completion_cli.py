@@ -135,12 +135,13 @@ def test_completion_bash_lists_commands_subcommands_options(capsys):
     out = _script("bash", capsys)
     assert "complete -F _llm-router llm-router" in out
     # Top-level commands.
-    assert "'auth' 'anonymizer' 'config' 'completion' 'server' 'util'" in out
+    assert "'auth' 'anonymizer' 'config' 'completion' 'server' 'usage' 'util'" in out
     # Second-level subcommands (server, auth).
     assert (
         "subs=( 'start' 'stop' 'reload' 'status' 'log' 'list' 'rm-instance' )" in out
     )
     assert "subs=( 'key' 'policy' 'rate-limit' )" in out
+    assert "subs=( 'show' )" in out  # usage
     # Third-level subcommands are present as full paths in the tree.
     assert "'auth key generate'" in out
     assert "'auth key'" in out
@@ -155,6 +156,7 @@ def test_completion_bash_lists_commands_subcommands_options(capsys):
     assert "'--auth-redis-host'" in out  # auth key * options (level 3)
     assert "'--preset'" in out  # auth rate-limit apply (level 3)
     assert "'--algorithm'" in out  # anonymizer run (level 2)
+    assert "'--by-model'" in out  # usage show (level 2)
     assert "'--output-config-file'" in out  # config discover/merge (level 2)
     assert "'--install'" in out  # completion bash/zsh (level 2)
     assert "'--instance'" in out  # every server sub-command
@@ -168,7 +170,7 @@ def test_completion_bash_lists_commands_subcommands_options(capsys):
 def test_completion_zsh_lists_commands_subcommands_options(capsys):
     out = _script("zsh", capsys)
     assert out.splitlines()[0] == "#compdef llm-router"
-    assert "'auth' 'anonymizer' 'config' 'completion' 'server' 'util'" in out
+    assert "'auth' 'anonymizer' 'config' 'completion' 'server' 'usage' 'util'" in out
     assert "'auth key generate'" in out
     assert "'auth key'" in out
     assert "'start'" in out
@@ -244,6 +246,7 @@ def test_command_tree_matches_registered_commands():
         "config",
         "completion",
         "server",
+        "usage",
         "util",
     }
     # Second level.
@@ -258,6 +261,9 @@ def test_command_tree_matches_registered_commands():
     }
     assert "--force" in tree["server"]["subs"]["stop"]["options"]
     assert "--all" in tree["server"]["subs"]["stop"]["options"]
+    assert set(tree["usage"]["subs"]) == {"show"}
+    assert "--key-id" in tree["usage"]["subs"]["show"]["options"]
+    assert "--by-model" in tree["usage"]["subs"]["show"]["options"]
     assert "--instance" in tree["server"]["subs"]["status"]["options"]
     assert "-i" in tree["server"]["subs"]["status"]["options"]
     # Long options are proposed before their short counterpart.
