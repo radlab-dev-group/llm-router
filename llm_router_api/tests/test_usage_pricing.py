@@ -1,0 +1,279 @@
+"""
+Tests for :mod:`llm_router_api.core.pricing` — the price list behind
+``llm_router_cost_usd_total``.
+
+Covers parsing (including the ugly values a hand-edited config produces), the
+model→provider inheritance performed at load time, the cost arithmetic — where
+``0.0`` has to stay distinguishable from "not priced" — and the round trip
+through :class:`ApiModel`.
+"""
+
+from __future__ import annotations
+
+import os
+
+os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
+os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
+
+from typing import Any, Dict  # noqa: E402
+
+from llm_router_api.core.model_config import ApiModelConfig  # noqa: E402
+from llm_router_api.core.model_handler import ApiModel  # noqa: E402
+from llm_router_api.core.pricing import (  # noqa: E402
+    TOKENS_PER_UNIT,
+    ProviderPricing,
+)
+
+
+def _provider(pricing: Any = "skip", provider_id: str = "p1") -> Dict[str, Any]:
+    """Build a minimal provider dict, optionally with a pricing block."""
+    cfg: Dict[str, Any] = {
+        "id": provider_id,
+        "api_type": "vllm",
+        "api_host": "http://provider.local:7000",
+    }
+    if pricing != "skip":
+        cfg["pricing"] = pricing
+    return cfg
+
+
+class TestFromConfig:
+    """``ProviderPricing.from_config`` reads one config dictionary."""
+
+    def test_absent_block_is_unknown(self):
+        assert ProviderPricing.from_config(_provider()) is None
+
+    def test_both_directions(self):
+        pricing = ProviderPricing.from_config(
+            _provider({"input": 2.5, "output": 10.0})
+        )
+        assert pricing is not None
+        assert pricing.input_per_mtok == 2.5
+        assert pricing.output_per_mtok == 10.0
+        assert pricing.currency == "USD"
+        assert pricing.is_known() is True
+
+    def test_output_only(self):
+        pricing = ProviderPricing.from_config(_provider({"output": 0.4}))
+        assert pricing is not None
+        assert pricing.input_per_mtok is None
+        assert pricing.output_per_mtok == 0.4
+        assert pricing.is_known() is True
+
+    def test_zero_is_known(self):
+        """Self-hosted vLLM is priced — it is simply free."""
+        pricing = ProviderPricing.from_config(
+            _provider({"input": 0.0, "output": 0.0})
+        )
+        assert pricing is not None
+        assert pricing.is_known() is True
+        assert pricing.cost_usd(1000, 1000) == 0.0
+
+    def test_numeric_strings_are_accepted(self):
+        pricing = ProviderPricing.from_config(
+            _provider({"input": "0.9", "output": "3.5"})
+        )
+        assert pricing is not None
+        assert pricing.input_per_mtok == 0.9
+        assert pricing.output_per_mtok == 3.5
+
+    def test_bad_values_degrade_to_none(self):
+        pricing = ProviderPricing.from_config(
+            _provider({"input": "cheap", "output": -1.0})
+        )
+        assert pricing is not None
+        assert pricing.input_per_mtok is None
+        assert pricing.output_per_mtok is None
+        assert pricing.is_known() is False
+
+    def test_bool_is_rejected(self):
+        pricing = ProviderPricing.from_config(_provider({"input": True}))
+        assert pricing is not None
+        assert pricing.input_per_mtok is None
+
+    def test_block_that_is_not_an_object(self):
+        pricing = ProviderPricing.from_config(_provider({"input": 1.0}))
+        assert pricing is not None
+        assert ProviderPricing.from_config(_provider(1.0)) is None
+
+    def test_currency_is_upper_cased(self):
+        pricing = ProviderPricing.from_config(
+            _provider({"input": 1.0, "currency": "eur"})
+        )
+        assert pricing is not None
+        assert pricing.currency == "EUR"
+
+    def test_non_dict_config(self):
+        assert ProviderPricing.from_config(None) is None  # type: ignore[arg-type]
+
+
+class TestInheritIntoModel:
+    """The model-level block is the fallback for unpriced providers."""
+
+    def test_provider_without_pricing_inherits(self):
+        cfg = {
+            "pricing": {"input": 3.0, "output": 15.0},
+            "providers": [_provider(), _provider()],
+        }
+        ProviderPricing.inherit_into_model(cfg)
+        for provider in cfg["providers"]:
+            assert provider["pricing"] == {"input": 3.0, "output": 15.0}
+
+    def test_provider_block_wins(self):
+        cfg = {
+            "pricing": {"input": 3.0, "output": 15.0},
+            "providers": [_provider({"input": 0.0, "output": 0.0}, "local")],
+        }
+        ProviderPricing.inherit_into_model(cfg)
+        assert cfg["providers"][0]["pricing"] == {"input": 0.0, "output": 0.0}
+
+    def test_providers_sleep_is_covered(self):
+        cfg = {
+            "pricing": {"input": 1.0},
+            "providers": [],
+            "providers_sleep": [_provider(provider_id="sleepy")],
+        }
+        ProviderPricing.inherit_into_model(cfg)
+        assert cfg["providers_sleep"][0]["pricing"] == {"input": 1.0}
+
+    def test_model_without_pricing_is_untouched(self):
+        cfg = {"providers": [_provider()]}
+        ProviderPricing.inherit_into_model(cfg)
+        assert "pricing" not in cfg["providers"][0]
+
+    def test_inherited_block_is_a_copy(self):
+        cfg = {"pricing": {"input": 1.0}, "providers": [_provider()]}
+        ProviderPricing.inherit_into_model(cfg)
+        cfg["providers"][0]["pricing"]["input"] = 99.0
+        assert cfg["pricing"]["input"] == 1.0
+
+    def test_non_dict_model_cfg(self):
+        ProviderPricing.inherit_into_model(None)  # type: ignore[arg-type]
+
+
+class TestCostUsd:
+    """The arithmetic, at the 1M-tokens scale the prices are quoted in."""
+
+    def test_both_directions(self):
+        pricing = ProviderPricing(input_per_mtok=2.0, output_per_mtok=8.0)
+        # 1M in + 1M out == 2 + 8
+        assert pricing.cost_usd(TOKENS_PER_UNIT, TOKENS_PER_UNIT) == 10.0
+
+    def test_single_direction(self):
+        pricing = ProviderPricing(input_per_mtok=0.1, output_per_mtok=0.4)
+        assert round(pricing.cost_usd(1000, 0), 10) == 0.0001
+        assert round(pricing.cost_usd(0, 500), 10) == 0.0002
+
+    def test_unpriced_direction_contributes_nothing(self):
+        pricing = ProviderPricing(input_per_mtok=0.02)
+        assert round(pricing.cost_usd(1000, 5000), 10) == 0.00002
+
+    def test_unknown_pricing_is_zero(self):
+        assert ProviderPricing().cost_usd(1000, 1000) == 0.0
+
+    def test_empty_response_is_zero(self):
+        pricing = ProviderPricing(input_per_mtok=2.0, output_per_mtok=8.0)
+        assert pricing.cost_usd(0, 0) == 0.0
+
+
+class TestAsDict:
+    """Only the fields that are set are serialised."""
+
+    def test_both(self):
+        assert ProviderPricing(1.0, 2.0).as_dict() == {"input": 1.0, "output": 2.0}
+
+    def test_input_only(self):
+        assert ProviderPricing(1.0, None).as_dict() == {"input": 1.0}
+
+    def test_currency_only_when_not_default(self):
+        assert ProviderPricing(1.0, currency="PLN").as_dict() == {
+            "input": 1.0,
+            "currency": "PLN",
+        }
+
+    def test_empty(self):
+        assert ProviderPricing().as_dict() == {}
+
+
+class TestApiModelIntegration:
+    """The price survives the trip through the model object."""
+
+    def test_from_config_reads_pricing(self):
+        model = ApiModel.from_config(
+            "m", _provider({"input": 0.25, "output": 1.5}, "gemini")
+        )
+        assert model.pricing is not None
+        assert model.pricing.input_per_mtok == 0.25
+        assert model.pricing.cost_usd(TOKENS_PER_UNIT, 0) == 0.25
+
+    def test_from_config_without_pricing(self):
+        assert ApiModel.from_config("m", _provider()).pricing is None
+
+    def test_as_dict_carries_pricing(self):
+        model = ApiModel.from_config(
+            "m", _provider({"input": 0.25, "output": 1.5}, "gemini")
+        )
+        assert model.as_dict()["pricing"] == {"input": 0.25, "output": 1.5}
+
+    def test_as_dict_omits_unknown_pricing(self):
+        """No price → no key, so the dictionary keeps its historical shape."""
+        assert "pricing" not in ApiModel.from_config("m", _provider()).as_dict()
+
+    def test_round_trip_through_as_dict(self):
+        model = ApiModel.from_config(
+            "m", _provider({"input": 3.0, "output": 15.0}, "bedrock")
+        )
+        again = ApiModel.from_config("m", model.as_dict())
+        assert again.pricing is not None
+        assert again.pricing.output_per_mtok == 15.0
+
+
+class TestLoadedConfig:
+    """The shipped example config loads with prices attached."""
+
+    @staticmethod
+    def _write(tmp_path, models):
+        import json
+
+        path = tmp_path / "models-config.json"
+        path.write_text(json.dumps(models), encoding="utf-8")
+        return str(path)
+
+    def test_model_level_price_reaches_the_provider(self, tmp_path):
+        path = self._write(
+            tmp_path,
+            {
+                "m": {
+                    "paid": {
+                        "pricing": {"input": 0.1, "output": 0.4},
+                        "providers": [_provider(provider_id="api")],
+                    }
+                },
+                "active_models": {"m": ["paid"]},
+            },
+        )
+        cfg = ApiModelConfig(path).models_configs["paid"]
+        model = ApiModel.from_config("paid", cfg["providers"][0])
+        assert model.pricing is not None
+        assert model.pricing.input_per_mtok == 0.1
+
+    def test_provider_level_price_overrides_the_model(self, tmp_path):
+        path = self._write(
+            tmp_path,
+            {
+                "m": {
+                    "paid": {
+                        "pricing": {"input": 3.0, "output": 15.0},
+                        "providers": [
+                            _provider({"input": 0.3, "output": 2.5}, "vertex")
+                        ],
+                    }
+                },
+                "active_models": {"m": ["paid"]},
+            },
+        )
+        cfg = ApiModelConfig(path).models_configs["paid"]
+        model = ApiModel.from_config("paid", cfg["providers"][0])
+        assert model.pricing is not None
+        assert model.pricing.input_per_mtok == 0.3
+        assert model.pricing.output_per_mtok == 2.5

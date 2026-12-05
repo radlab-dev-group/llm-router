@@ -464,6 +464,32 @@ LLM_ROUTER_AUTH_ROTATION_GRACE_PERIOD = int(
 LLM_ROUTER_AUTH_AUDIT = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}AUTH_AUDIT")
 
 # =============================================================================
+# TOKEN USAGE & COST
+# =============================================================================
+# MASTER SWITCH — token counting, the per-key ledger and the cost estimate.
+# Default: "true".  Prometheus keeps working either way (the counters are
+# recorded from the same call), but with this off nothing is accumulated per
+# key, so budget_monthly_tokens and /api/usage stay empty.
+USAGE_TRACKING = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_TRACKING", "true"
+).strip().lower() in ("true", "1", "yes", "t")
+
+# Ask OpenAI-compatible providers (and vLLM) for `usage` in a streamed
+# response: they omit it unless the request says stream_options.include_usage.
+# Default: "true".  Turn it off per provider with
+# provider_options.stream_options=false when a server rejects the field.
+STREAM_INCLUDE_USAGE = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}STREAM_INCLUDE_USAGE", "true"
+).strip().lower() in ("true", "1", "yes", "t")
+
+# Lifetime [days] of one usage bucket in Redis.  The bucket name already
+# carries the month (…:{key_id}:{YYYY-MM}), so this only decides how long the
+# recent history stays readable — 40 days keeps the month that just ended.
+USAGE_RETENTION_DAYS = int(
+    os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_RETENTION_DAYS", "40")
+)
+
+# =============================================================================
 # MONITORING DEFINITIONS
 # =============================================================================
 # Time in seconds between llm-router-services checks
