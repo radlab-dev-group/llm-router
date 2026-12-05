@@ -192,6 +192,20 @@ These variables are used **only by the router itself** (load balancing, provider
 
 ---
 
+## Simple Semantic Routing variables
+
+Requires the `llm-router-plugins` package. When `LLM_ROUTER_UTILS_PLUGINS_PIPELINE` includes
+`simple_semantic_routing`, these variables configure the plugin. It is the lightweight router: it picks a model from
+request length and intent keywords rather than running a cascade, taking its base configuration from the bundled
+`simple_semantic.json` and overriding single values from the environment.
+
+| Variable                                              | Default    | Description                                                                                                                                                                                                                       |
+|-------------------------------------------------------|------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_ROUTING_SEMANTIC_COMPLEXITY_THRESHOLDS`   | *(empty)*  | Two pipe-separated length thresholds, `simple\|medium`. Any other number of parts, or a non-integer part, is ignored with a warning and the configured thresholds are kept.                                                       |
+| `LLM_ROUTER_ROUTING_SEMANTIC_MODELS`                  | *(empty)*  | Pipe-separated model names the router may choose from; whitespace around each entry is stripped.                                                                                                                                   |
+| `LLM_ROUTER_ROUTING_SEMANTIC_DEFAULT_MODEL`           | *(empty)*  | Model used when nothing else resolves. Falls back to the configured `default_models.simple`, then to the first entry of the model list.                                                                                           |
+| `LLM_ROUTER_ROUTING_SEMANTIC_INTENT_<name>`           | *(empty)*  | Replaces the keyword list of one intent category, e.g. `…_INTENT_code`. Entries are pipe-separated; an entry containing `:` is a phrase and the rest are keywords. The category's patterns and weights are reset to empty.           |
+
 ## Semantic BiEncoder Routing variables
 
 Requires the `llm-router-plugins` package. When `LLM_ROUTER_UTILS_PLUGINS_PIPELINE` includes
@@ -296,6 +310,26 @@ The evaluation CLI reads the file passed via `--config`, **not production ENV ov
 memory rather than production Redis; save experimental parameters in that file before evaluating.
 
 ---
+
+## Agentic Claude Code Routing variables
+
+Requires the `llm-router-plugins` package. When `LLM_ROUTER_UTILS_PLUGINS_PIPELINE` includes
+`agentic_routing_claude_code`, these variables configure the plugin. It is the Claude Code counterpart of the Codex
+router above: it maps the *tier* a Claude Code request belongs to (`fable`, `opus`, `plan`, `sonnet`, `haiku`) onto a
+model this router serves, so the mapping lives here instead of in `ANTHROPIC_DEFAULT_*_MODEL` on every host.
+Environment variables override the JSON config (raw JSON string or file path via `…_CONFIG`, otherwise the bundled
+`agentic_routing_claude_code.json`) and every one of them beats the file.
+
+| Variable                                                                     | Default             | Description                                                                                                                     |
+|------------------------------------------------------------------------------|---------------------|---------------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_CONFIG`                     | *(empty)*           | Config source of truth — raw JSON string or file path. Falls back to the bundled `agentic_routing_claude_code.json`.            |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_ENABLED`                    | `true`              | `1/0`, `true/false`, `yes/no`, `on/off` — switch the whole plugin off.                                                          |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_MATCH_FAMILIES`             | `true`              | Turn wildcard and family matching off, leaving exact model names only.                                                          |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_FIELDS`                     | `model`, `model_name` | Payload keys to read and rewrite, e.g. `model\|model_name`.                                                                    |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_MODEL_<TIER>`               | *(empty)*           | Target model of one tier, e.g. `…_MODEL_OPUS=qwen/Big`.                                                                          |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_MODELS`                     | *(empty)*           | Several targets at once, e.g. `opus=model-a\|haiku=model-b`.                                                                    |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_MODES`                      | *(empty)*           | Pipe-separated whitelist of tier names to answer, e.g. `sonnet\|haiku`.                                                         |
+| `LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CLAUDE_CODE_MODE_<tier>_MODELS`         | *(empty)*           | Replaces the model names one tier answers, e.g. `MODE_SONNET_MODELS=claude-sonnet-9\|foo`.                                     |
 
 ## Agentic Knowledge variables
 
