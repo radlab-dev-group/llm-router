@@ -9,6 +9,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from llm_router_api.core.auth.policies import builtin as builtin_policies
+from llm_router_api.core.auth.key_store._record_helpers import rotation_grace_open
 from llm_router_api.core.auth.policies.model import (
     EndpointPermission,
     EndpointPolicy,
@@ -172,7 +173,11 @@ class PermissionEngine:
         policy = self._get_policy(record)
 
         # 3. Master switch + key active + not expired
-        if not policy.is_active or not record.is_active:
+        #    A key rotated away from is still live while its grace window is
+        #    open: the middleware let the request through on that basis, and
+        #    denying it here would close the window at the authorization step
+        #    instead of when it expires.
+        if not policy.is_active or not rotation_grace_open(record):
             return EndpointPermission(method=method, allowed=False)
         if record.expires_at and time.time() > record.expires_at:
             return EndpointPermission(method=method, allowed=False)

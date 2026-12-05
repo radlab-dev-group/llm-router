@@ -93,6 +93,12 @@ Output: `sk-llmr-live-<base62>` key (plaintext shown **once** at creation) plus 
 llm-router auth key list --store memory [--json]
 ```
 
+Columns: `KEY_ID`, `PREFIX`, `POLICY`, `ACTIVE`, `EXPIRES` and **`ROTATION`** — `—` for a live key,
+`disabled` for one switched off by hand, `grace <ts>` for the old key of a rotation that is **still
+answering** until that timestamp, and `retired` once its window has closed. `--json` carries
+`rotate_at` / `grace_until` / `rotated_to` as well. See
+[Seed File](#seed-file-memory-store) for what a rotation writes.
+
 | Flag     | Default | Description           |
 |----------|---------|-----------------------|
 | `--json` | `false` | Output in JSON format |
@@ -120,6 +126,11 @@ llm-router auth key enable <key-id> [--store memory]
 ```bash
 llm-router auth key rotate <key-id> --grace 3600 [--store memory]
 ```
+
+The replacement is `<key-id>-rotated-<unix>` and inherits the policy, the override, the expiry and
+the metadata. The old key is **not** cut off: it stays valid until `--grace` seconds have passed,
+which the command prints, so a client can adopt the new key without a gap. After that its plaintext
+answers `401 key_rotated`.
 
 | Flag      | Default | Description                                   |
 |-----------|---------|-----------------------------------------------|
@@ -935,6 +946,7 @@ file. The router reads this file on startup and after each request, so changes a
 | `last_used_at`    | `float\|null` | Last successful authentication time                                         |
 | `rotate_at`       | `float\|null` | Scheduled rotation time                                                     |
 | `grace_until`     | `float\|null` | Key remains valid until this time after rotation                            |
+| `rotated_to`      | `str\|null`   | Id of the key that replaced this one (set on the retired key)               |
 | `metadata`        | `dict`        | Arbitrary metadata                                                          |
 
 ---

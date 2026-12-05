@@ -8,6 +8,7 @@ decides whether to allow it to proceed or short-circuit with an error.
 from __future__ import annotations
 
 import time
+import threading
 
 from flask import (
     Flask,
@@ -15,7 +16,7 @@ from flask import (
     jsonify,
     g,
 )
-from typing import Any, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from llm_router_api.base.constants import REST_API_LOG_LEVEL
 
@@ -33,6 +34,14 @@ from llm_router_api.core.auth.errors import (
 #: here — the value only has to be short enough that a client retries soon and
 #: long enough that it does not spin.
 BUDGET_RESERVE_RETRY_AFTER = 30
+
+#: How often one key may repeat its "still in use during rotation grace"
+#: warning, in seconds.  Once per key is the intent; the cooldown exists so a
+#: client that never picks up the new key does not log that on every request.
+ROTATION_GRACE_LOG_COOLDOWN = 3600
+
+#: Entries kept in the per‑process rotation‑grace log book.
+ROTATION_GRACE_LOG_MAX_KEYS = 1024
 
 
 class AuthMiddleware:
@@ -68,6 +77,9 @@ class AuthMiddleware:
         self._engine = perm_engine
         self._config = auth_config
         self._logger = None  # lazily initialized
+        #: key_id → when the "still in grace" warning was last logged.
+        self._rotation_warned: Dict[str, float] = {}
+        self._rotation_lock = threading.Lock()
 
     @property
     def logger(self):
@@ -129,8 +141,11 @@ class AuthMiddleware:
         if not key_record.get("is_active", True):
             grace = key_record.get("grace_until")
             if grace and time.time() < grace:
-                # In grace period — still allow
-                pass
+                # In grace period — still allow, but say so: the operator who
+                # rotated this key wants to know that the old one is still
+                # being used, and a client that never adopts the new key would
+                # otherwise keep using it until the window closes silently.
+                self._note_rotation_grace(key_record)
             else:
                 if key_record.get("rotated_to"):
                     return AuthResult(
@@ -408,6 +423,47 @@ class AuthMiddleware:
                 headers={"Retry-After": str(result.retry_after)},
             )
         return None
+
+    def _note_rotation_grace(self, key_record: dict) -> None:
+        """
+        Mark a retired key that is still used inside its grace window.
+
+        Logged **once per key per cooldown** (see
+        :data:`ROTATION_GRACE_LOG_COOLDOWN`) and stashed on ``flask.g``, so a
+        report can tell "this request ran on a key that is being rotated"
+        without a second key‑store round trip.
+
+        Parameters
+        ----------
+        key_record : dict
+            The retired key's record.
+        """
+        key_id = str(key_record.get("key_id") or "?")
+        successor = str(key_record.get("rotated_to") or "?")
+        now = time.time()
+        with self._rotation_lock:
+            if len(self._rotation_warned) > ROTATION_GRACE_LOG_MAX_KEYS:
+                self._rotation_warned = {
+                    found: at
+                    for found, at in self._rotation_warned.items()
+                    if now - at < ROTATION_GRACE_LOG_COOLDOWN
+                }
+            last = self._rotation_warned.get(key_id)
+            if last is not None and now - last < ROTATION_GRACE_LOG_COOLDOWN:
+                return
+            self._rotation_warned[key_id] = now
+        self.logger.warning(
+            "Key %s was rotated to %s and is still in use during its grace "
+            "window (until %.0f) — the client should adopt the new key",
+            key_id,
+            successor,
+            float(key_record.get("grace_until") or 0.0),
+        )
+        from flask import has_request_context
+
+        if has_request_context():
+            g.api_key_rotation_grace = key_id
+            g.api_key_rotated_to = successor
 
     def _reserve_budget(
         self,

@@ -23,6 +23,9 @@ from llm_router_api.core.auth.key_store._record_helpers import (
     apply_rate_limit_override,
     gen_key_prefix,
     gen_sha256_index,
+    rotation_grace_open,
+    rotation_new_record,
+    rotation_retired_record,
 )
 
 _DEFAULT_REDIS_PREFIX = "secret:llm-router:api-keys"
@@ -65,6 +68,35 @@ class RedisKeyStore(KeyStoreInterface):
         """
         return f"{self._prefix}:index:{key_index}"
 
+    def _read_record(self, key_id: str) -> Optional[dict]:
+        """
+        Raw record for *key_id*, with no ``is_active`` filtering.
+
+        :meth:`get_key_by_id` answers with live keys only, which is what a
+        listing or an admin read wants — but a plaintext lookup also has to
+        see a key that was just retired, because only then does the caller get
+        to read ``grace_until`` and honour the rotation window.
+
+        Parameters
+        ----------
+        key_id : str
+            Id of the key.
+
+        Returns
+        -------
+        Optional[dict]
+            The stored record, or ``None`` when absent or not a JSON object.
+        """
+
+        raw = self._redis.get(self._key(key_id))
+        if not raw:
+            return None
+        try:
+            record = json.loads(raw)
+        except (TypeError, ValueError):
+            return None  # corrupt value — treated like a missing key
+        return record if isinstance(record, dict) else None
+
     # -- sync wrappers (inherit _run_async from base class) ---------------
     def get_key_by_hash_sync(self, key_hash: str) -> Optional[dict]:
         return self._run_async(self.get_key_by_hash(key_hash))
@@ -82,8 +114,8 @@ class RedisKeyStore(KeyStoreInterface):
         raw_id = self._redis.get(self._index_key(key_index))
         if raw_id:
             key_id = str(raw_id)
-            record = await self.get_key_by_id(key_id)
-            if record is not None:
+            record = self._read_record(key_id)
+            if record is not None and rotation_grace_open(record):
                 stored_hash = record.get("key_hash")
                 if stored_hash and bcrypt.checkpw(
                     bcrypt_password(key_plain), stored_hash.encode()
@@ -107,6 +139,8 @@ class RedisKeyStore(KeyStoreInterface):
                     except (TypeError, ValueError):
                         continue  # corrupt/non-JSON value — skip
                     if not isinstance(record, dict):
+                        continue
+                    if not rotation_grace_open(record):
                         continue
                     stored_hash = record.get("key_hash")
                     if stored_hash and bcrypt.checkpw(
@@ -197,27 +231,26 @@ class RedisKeyStore(KeyStoreInterface):
         new_id = f"{key_id}-rotated-{int(time.time())}"
         now = time.time()
 
-        new_record = {
-            **old,
-            "key_id": new_id,
-            "key_hash": new_hash,
-            "key_index": new_index,
-            "key_prefix": gen_key_prefix(new_plain),
-            "created_at": now,
-            "is_active": True,
-            "grace_until": old.get("expires_at") or (now + grace_period),
-        }
+        new_record = rotation_new_record(
+            old,
+            new_id=new_id,
+            key_prefix=gen_key_prefix(new_plain),
+            now=now,
+            key_hash=new_hash,
+            key_index=new_index,
+        )
         self._redis.set(self._key(new_id), json.dumps(new_record))
         self._redis.set(self._index_key(new_index), new_id)
 
-        # Retire the old key's index so the old plaintext stops resolving.
-        old_index = old.get("key_index")
-        if old_index:
-            self._redis.delete(self._index_key(old_index))
-
-        old["is_active"] = False
-        old["rotated_to"] = new_id
-        self._redis.set(self._key(key_id), json.dumps(old))
+        # Retire the old key and keep its index: the grace window is only a
+        # window while the old plaintext still resolves to a record — the
+        # middleware reads ``grace_until`` off exactly that record.  The old
+        # key answers 401 ``key_rotated`` once the window closes, which is the
+        # point at which its plaintext stops working.
+        retired = rotation_retired_record(
+            old, new_id=new_id, now=now, grace_period=grace_period
+        )
+        self._redis.set(self._key(key_id), json.dumps(retired))
 
         return new_plain
 
@@ -286,6 +319,11 @@ class RedisKeyStore(KeyStoreInterface):
                             "is_active": record["is_active"],
                             "created_at": record["created_at"],
                             "expires_at": record.get("expires_at"),
+                            # A listing is where an operator reads the rotation
+                            # state, so it has to carry it.
+                            "rotate_at": record.get("rotate_at"),
+                            "grace_until": record.get("grace_until"),
+                            "rotated_to": record.get("rotated_to"),
                         }
                     )
             if cursor == 0:

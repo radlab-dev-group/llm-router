@@ -55,7 +55,7 @@ llm-router auth key disable key-id [--store memory]
 # Enable a previously disabled key
 llm-router auth key enable key-id [--store memory]
 
-# Rotate a key (old key stays valid for grace_period)
+# Rotate a key (the old key keeps working for --grace seconds; see Key rotation)
 llm-router auth key rotate key-id --grace 3600
 ```
 
@@ -115,6 +115,7 @@ which is **hashed at load time and never written back**. Plaintext keys are neve
 | `last_used_at`    | `float` | Last successful authentication time                             |
 | `rotate_at`       | `float` | Scheduled rotation time                                         |
 | `grace_until`     | `float` | Key remains valid until this time after rotation                |
+| `rotated_to`      | `str`   | Id of the key that replaced this one (set on the retired key)   |
 | `metadata`        | `dict`  | Arbitrary metadata (team, cost_center, etc.)                    |
 
 ```json
@@ -176,6 +177,7 @@ reachable only if the key's policy explicitly grants the endpoint's permission *
 1. **Public endpoints** — always bypass auth (health checks, version, etc.)
 2. **Key authentication** — O (1) SHA-256 index lookup + constant-time `bcrypt.checkpw`
 3. **Key validity** — check active flag, expiry, rotation, grace period
+   (a key retired by a rotation is still live until `grace_until` — see [Key rotation](#key-rotation))
 4. **Policy resolution** — named policy or inline override (an unknown policy name grants *nothing*)
 5. **Type gate** — the endpoint's required type (e.g. `chat`, `embedding`)
    must be in the policy's `allowed_types`
@@ -279,6 +281,54 @@ with `?period=2026-11`), adds a `budget` block for the caller's own view, and is
 | `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`, plus `monthly_cost_usd` / `cost_used` / `cost_remaining` / `cost_exceeded` when the policy declares a cost budget |
 | `by_model`             | Fleet-wide per-model roll-up (skip with `?by_model=false`)  |
 | `backend`              | `redis` or `memory` (no auth Redis configured)              |
+
+---
+
+### Key rotation
+
+```bash
+llm-router auth key rotate key-abc --grace 3600
+```
+
+A rotation writes **two records**, and the overlap between them is the whole point.
+
+The **successor** (`key-abc-rotated-<unix>`) is the same tenant with a new secret: it inherits the
+policy, the `policy_override`, the `expires_at` and the `metadata` of the key it replaces, and it
+starts with clean rotation state — not already retired.
+
+The **old key** is retired: `is_active: false`, `rotate_at` set to the moment of the rotation,
+`grace_until = rotate_at + grace`, and `rotated_to` pointing at the successor.
+
+| Old key state              | What the old plaintext gets                  |
+|----------------------------|----------------------------------------------|
+| `grace_until` in the future | **the request is served** (and the warning below is logged once per key per hour) |
+| `grace_until` passed        | `401` `key_rotated`                          |
+| disabled, never rotated     | `401` `key_inactive`                         |
+
+**Why the lookup index survives.** The `sha256(plaintext) → key_id` index of every store used to be
+*deleted* on rotation, which read as "the old key stops working" — and it did, instantly: the
+middleware decides on grace from the record it looked up, and a deleted index means no record, so
+`grace_until` was never read and the window closed before it started. All three backends now keep
+the index and retire the record instead. The window is a window only for as long as somebody can
+still reach the record to read it.
+
+Two places have to agree on this, and both do:
+
+* the **key store's** plaintext lookup returns a record when the key is active *or* retired with
+  `grace_until` still ahead of it — that is `rotation_grace_open()`, shared by all three backends;
+* the **permission engine** asks the same question at its "key validity" step, so a key in grace is
+  not denied one step later by the policy check.
+
+The rotation state is part of every projection that matters: `list_keys()` carries
+`rotate_at` / `grace_until` / `rotated_to`, so `llm-router auth key list` shows a **ROTATION**
+column (`—`, `disabled`, `grace <ts>`, `retired`), and the memory store's seed file keeps it across
+a restart — a key rotated a minute before a redeploy is still inside its window afterwards.
+
+**The warning.** While a retired key serves a request, the middleware logs
+`Key <old> was rotated to <new> and is still in use during its grace window …` — once per key per
+hour (`ROTATION_GRACE_LOG_COOLDOWN`), because an operator who rotated a key wants to know that a
+client never picked up the new one. The same request carries `g.api_key_rotation_grace` and
+`g.api_key_rotated_to`.
 
 ---
 
