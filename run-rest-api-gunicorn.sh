@@ -275,6 +275,12 @@ export LLM_ROUTER_KNOWLEDGE_AGENTIC_ENABLED=${LLM_ROUTER_KNOWLEDGE_AGENTIC_ENABL
 export LLM_ROUTER_KNOWLEDGE_AGENTIC_READ_ENABLED=${LLM_ROUTER_KNOWLEDGE_AGENTIC_READ_ENABLED:-"true"}
 # Knowledge publishing on/off (injection may stay on)
 export LLM_ROUTER_KNOWLEDGE_AGENTIC_WRITE_ENABLED=${LLM_ROUTER_KNOWLEDGE_AGENTIC_WRITE_ENABLED:-"true"}
+# Mask every document with FastMasker before the worker indexes it (default off).
+# The masker rewrites prose, not only identifiers, and its mappings are discarded:
+# an IBAN anchor reads a two-letter word as a country code and eats the words behind
+# it, so a sentence is stored with a hole in it. Turn it on where an indexed
+# document may carry a secret and the damaged text is worth it.
+export LLM_ROUTER_KNOWLEDGE_AGENTIC_INDEX_MASKING_ENABLED=${LLM_ROUTER_KNOWLEDGE_AGENTIC_INDEX_MASKING_ENABLED:-"false"}
 # Archiving of the pre-compaction windows on/off
 export LLM_ROUTER_KNOWLEDGE_AGENTIC_ARCHIVE_ENABLED=${LLM_ROUTER_KNOWLEDGE_AGENTIC_ARCHIVE_ENABLED:-"true"}
 # Model escalation on/off - a loop of one signature switches to a stronger model (default off)
