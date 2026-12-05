@@ -35,7 +35,6 @@ from llm_router_lib.core.constants import (
 from llm_router_lib.exceptions import LLMRouterError
 from llm_router_lib.utils.http import raise_for_status
 
-
 #: Methods whose *status* retries are safe (idempotent: re-sending cannot
 #: bill a second completion).  ``POST`` is intentionally absent — connection
 #: errors are still retried for it, because nothing was sent then.
