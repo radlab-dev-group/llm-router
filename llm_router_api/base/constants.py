@@ -489,6 +489,28 @@ USAGE_RETENTION_DAYS = int(
     os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_RETENTION_DAYS", "40")
 )
 
+# BUDGET RESERVATION — a key with a monthly budget can be overshot by the
+# requests that are in flight: the gate reads the ledger before the request is
+# served, and nothing is added to it until the answer comes back.  With this
+# on, an authenticated request first *holds* a slice of the budget and the
+# ledger counts the hold as spent, so concurrent requests see each other.
+# Default: "true".  It only does anything for a policy that declares
+# budget_monthly_tokens.
+USAGE_BUDGET_RESERVE = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_BUDGET_RESERVE", "true"
+).strip().lower() in ("true", "1", "yes", "t")
+
+# Tokens one in-flight request holds until it reports, when the request does
+# not say for itself (`max_tokens` / `max_completion_tokens` /
+# `max_new_tokens` / `num_predict`).  It is a placeholder, not a prediction:
+# the hold is settled against the real count when the answer arrives, so this
+# only decides how much of the budget a burst ties up in the meantime.
+BUDGET_RESERVE_TOKENS = int(
+    os.environ.get(
+        f"{_DontChangeMe.MAIN_ENV_PREFIX}BUDGET_RESERVE_TOKENS", "4096"
+    )
+)
+
 # =============================================================================
 # MONITORING DEFINITIONS
 # =============================================================================

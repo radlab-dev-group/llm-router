@@ -165,14 +165,17 @@ These variables are used **only by the router itself** (load balancing, provider
 
 Token accounting has two destinations: the Prometheus counters
 (`llm_router_tokens_total`, `llm_router_cost_usd_total`) and a **per-key ledger**
-in Redis that answers "what has this key spent this month" — the number
-`budget_monthly_tokens` is enforced against and `GET /api/usage` serves.
+in Redis that answers "what has this key spent this month" — the numbers
+`budget_monthly_tokens` / `budget_monthly_cost_usd` are enforced against and
+`GET /api/usage` serves.
 
 | Variable                          | Default | Description                                                                                                                                                     |
 |-----------------------------------|---------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `LLM_ROUTER_USAGE_TRACKING`       | `true`  | Master switch for token accounting: the per-key ledger, the `usage` sniffing of streamed responses and the cost estimate. With it off, Prometheus still records tokens, but nothing is accumulated per key, so `budget_monthly_tokens` and `/api/usage` stay empty. |
 | `LLM_ROUTER_STREAM_INCLUDE_USAGE` | `true`  | Add `stream_options: {"include_usage": true}` to a **streamed** request, because OpenAI-compatible servers and vLLM omit `usage` from a stream unless asked. Only `openai`, `vllm` and `azure_openai` understand the field; the rest report usage on their own. A provider that rejects it can opt out with `provider_options.stream_options: false`. |
 | `LLM_ROUTER_USAGE_RETENTION_DAYS` | `40`    | Lifetime [days] of one usage bucket in Redis. The bucket name already carries the month (`llm-router:usage:<key_id>:<YYYY-MM>`), so this only decides how long the recent history stays readable — 40 days keeps the month that just ended. |
+| `LLM_ROUTER_USAGE_BUDGET_RESERVE` | `true`  | Hold a slice of the monthly budget for the requests that are **in flight**. The budget gate reads the ledger before the request is served and nothing is added to it until the answer comes back, so N concurrent requests all pass the same check; a hold (`llm-router:usage:res:<key_id>:<YYYY-MM>`) makes the next one see them. Does nothing unless the policy declares `budget_monthly_tokens`. A request refused by the reservation gets `429` / `budget_exceeded` with `Retry-After`, not the `403` of an exhausted budget — it is transient. |
+| `LLM_ROUTER_BUDGET_RESERVE_TOKENS` | `4096`  | Tokens one in-flight request holds when the request does not declare its own ceiling (`max_tokens` / `max_completion_tokens` / `max_new_tokens` / `num_predict`). A placeholder, not a prediction: the hold is settled against the real count when the answer arrives, so this only decides how much of the budget a burst ties up in the meantime. A hold at least as large as the whole monthly budget is skipped — it could never be admitted. |
 
 The ledger lives in the **auth Redis** (`LLM_ROUTER_AUTH_REDIS_*`), the same store the key cache
 and the rate limiter use, and it degrades to process memory when no auth Redis is configured —

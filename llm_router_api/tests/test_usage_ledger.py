@@ -24,13 +24,18 @@ from llm_router_api.core.usage import (  # noqa: E402
     FIELD_INPUT,
     FIELD_OUTPUT,
     FIELD_REQUESTS,
+    FIELD_RESERVED,
     MICRO_UNITS,
+    RESERVE_KEY_PREFIX,
+    RESERVE_TTL_SECONDS,
+    BudgetReservation,
     TokenUsageLedger,
     UsageReporter,
     bucket_key,
     current_key_id,
     current_period,
     model_bucket_key,
+    reserve_bucket_key,
 )
 
 
@@ -102,6 +107,58 @@ class FakeRedis:
         for key in sorted(self.hashes):
             if fnmatch.fnmatch(key, match):
                 yield key
+
+    def register_script(self, script_text: str) -> "_FakeScript":
+        self._guard()
+        return _FakeScript(script_text, self)
+
+
+class _FakeScript:
+    """
+    Runs one of the ledger's Lua scripts in Python — a fake cannot execute Lua.
+
+    The two scripts are told apart by their arity, which is the same thing the
+    real ones are told apart by: the reserve looks at two buckets (the settled
+    counters and the holds), the release at one.
+    """
+
+    def __init__(self, script_text: str, server: "FakeRedis") -> None:
+        self._text = script_text
+        self._server = server
+        self.calls = 0
+
+    def __call__(self, keys: List[str], args: List[Any]) -> Any:
+        self._server._guard()
+        self.calls += 1
+        if len(keys) == 2:
+            return self._reserve(keys, args)
+        return self._release(keys, args)
+
+    def _reserve(self, keys: List[str], args: List[Any]) -> List[int]:
+        amount, budget, ttl = int(args[0]), int(args[1]), int(args[2])
+        used = sum(
+            int(self._server.hashes.get(keys[0], {}).get(field, 0))
+            for field in (FIELD_INPUT, FIELD_OUTPUT)
+        )
+        held = int(self._server.hashes.get(keys[1], {}).get(FIELD_RESERVED, 0))
+        if used + held + amount > budget:
+            return [0, used + held]
+        entry = self._server.hashes.setdefault(keys[1], {})
+        entry[FIELD_RESERVED] = held + amount
+        self._server.ttl[keys[1]] = ttl
+        return [1, used + held + amount]
+
+    def _release(self, keys: List[str], args: List[Any]) -> int:
+        amount = int(args[0])
+        entry = self._server.hashes.setdefault(keys[0], {})
+        left = int(entry.get(FIELD_RESERVED, 0)) - amount
+        if left <= 0:
+            entry.pop(FIELD_RESERVED, None)
+            if not entry:
+                self._server.hashes.pop(keys[0], None)
+            return 0
+        entry[FIELD_RESERVED] = left
+        return left
 
 
 class _Provider:
@@ -426,3 +483,251 @@ class TestUsageReporter:
         ledger = TokenUsageLedger(redis_client=None)
         reporter = UsageReporter(metrics=None, provider=_Provider(), ledger=ledger)
         assert reporter.key_id == current_key_id()
+
+
+# ---------------------------------------------------------------------------
+# Budget reservations.
+# ---------------------------------------------------------------------------
+class TestReserveBucketKey:
+    """The holds live in their own bucket, on purpose."""
+
+    def test_shape(self):
+        assert reserve_bucket_key("k1", "2026-12") == (
+            f"{RESERVE_KEY_PREFIX}:k1:2026-12"
+        )
+
+    def test_anonymous_falls_back(self):
+        assert ANONYMOUS_KEY_ID in reserve_bucket_key("")
+
+    def test_it_does_not_look_like_a_key_bucket(self):
+        """
+        ``_list_key_ids`` scans ``llm-router:usage:*:<period>`` and keeps only
+        four‑part keys — five parts is what makes a hold invisible to the
+        report of *every* key.
+        """
+        assert len(reserve_bucket_key("k1", "2026-12").split(":")) == 5
+        assert len(bucket_key("k1", "2026-12").split(":")) == 4
+
+
+class TestBudgetReservationMemory:
+    """The hold, on the backend that needs no Redis."""
+
+    def _ledger(self) -> TokenUsageLedger:
+        return TokenUsageLedger(redis_client=_MemoryOnly())
+
+    def test_a_hold_is_visible_to_the_next_request(self):
+        ledger = self._ledger()
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        assert hold is not None
+        assert hold.allowed is True
+        assert hold.amount == 400
+        assert ledger.reserved_tokens("k1", "2026-12") == 400
+        # The gate's view, not the report's.
+        assert ledger.used_totals("k1", "2026-12") == (400, 0.0)
+        assert ledger.snapshot(key_id="k1", period="2026-12")["total_tokens"] == 0
+
+    def test_holds_accumulate(self):
+        ledger = self._ledger()
+        first = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        second = ledger.reserve_budget("k1", 1000, 500, "2026-12")
+        assert first.allowed and second.allowed
+        assert ledger.reserved_tokens("k1", "2026-12") == 900
+
+    def test_a_hold_that_does_not_fit_is_refused(self):
+        ledger = self._ledger()
+        ledger.reserve_budget("k1", 1000, 900, "2026-12")
+        overflow = ledger.reserve_budget("k1", 1000, 200, "2026-12")
+        assert overflow is not None
+        assert overflow.allowed is False
+        assert not overflow
+        # Nothing was added for the refused one.
+        assert ledger.reserved_tokens("k1", "2026-12") == 900
+        assert ledger.release(overflow) == 900
+
+    def test_settled_usage_counts_against_the_budget(self):
+        ledger = self._ledger()
+        ledger.record("k1", "m1", 800, 0, period="2026-12")
+        hold = ledger.reserve_budget("k1", 1000, 300, "2026-12")
+        assert hold is not None
+        assert hold.allowed is False
+
+    def test_release_returns_the_hold(self):
+        ledger = self._ledger()
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        ledger.record("k1", "m1", 120, 30, period="2026-12")
+        assert hold.settle(150) == 0
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+        assert ledger.used_totals("k1", "2026-12") == (150, 0.0)
+
+    def test_releasing_twice_releases_once(self):
+        ledger = self._ledger()
+        first = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        ledger.reserve_budget("k1", 1000, 300, "2026-12")
+        first.settle(0)
+        first.settle(0)
+        assert ledger.reserved_tokens("k1", "2026-12") == 300
+
+    def test_an_empty_hold_is_released(self):
+        """A refused hold must not be released as if it had been taken."""
+        ledger = self._ledger()
+        ledger.reserve_budget("k1", 1000, 900, "2026-12")
+        refused = ledger.reserve_budget("k1", 1000, 900, "2026-12")
+        assert refused is not None and refused.allowed is False
+        ledger.release(refused)
+        assert ledger.reserved_tokens("k1", "2026-12") == 900
+
+    def test_nothing_is_held_for_a_zero_or_absurd_estimate(self):
+        ledger = self._ledger()
+        assert ledger.reserve_budget("k1", 1000, 0, "2026-12") is None
+        # A hold as large as the whole month could never be admitted.
+        assert ledger.reserve_budget("k1", 1000, 1000, "2026-12") is None
+        assert ledger.reserve_budget("k1", 0, 100, "2026-12") is None
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+
+    def test_periods_are_isolated(self):
+        ledger = self._ledger()
+        ledger.reserve_budget("k1", 1000, 400, "2026-11")
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+        assert ledger.reserved_tokens("k1", "2026-11") == 400
+
+    def test_a_disabled_ledger_holds_nothing(self):
+        ledger = TokenUsageLedger(redis_client=_MemoryOnly(), enabled=False)
+        assert ledger.reserve_budget("k1", 1000, 400, "2026-12") is None
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+
+
+class TestBudgetReservationRedis:
+    """The same hold, through the Lua scripts and the fake server."""
+
+    def _pair(self, broken: bool = False):
+        server = FakeRedis(broken=broken)
+        return server, TokenUsageLedger(redis_client=server)
+
+    def test_the_hold_is_written_and_the_bucket_expires(self):
+        server, ledger = self._pair()
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        assert hold is not None and hold.allowed is True
+        bucket = reserve_bucket_key("k1", "2026-12")
+        assert server.hashes[bucket][FIELD_RESERVED] == 400
+        assert server.ttl[bucket] == RESERVE_TTL_SECONDS
+
+    def test_a_refused_hold_writes_nothing(self):
+        server, ledger = self._pair()
+        ledger.reserve_budget("k1", 1000, 800, "2026-12")
+        refused = ledger.reserve_budget("k1", 1000, 500, "2026-12")
+        assert refused is not None and refused.allowed is False
+        assert (
+            server.hashes[reserve_bucket_key("k1", "2026-12")][FIELD_RESERVED] == 800
+        )
+
+    def test_release_removes_the_bucket_when_it_empties(self):
+        """Redis drops a hash whose last field went away — the fake too."""
+        server, ledger = self._pair()
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        assert hold is not None
+        hold.settle(0)
+        assert reserve_bucket_key("k1", "2026-12") not in server.hashes
+
+    def test_used_totals_sees_the_hold(self):
+        server, ledger = self._pair()
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        assert hold is not None
+        assert ledger.used_totals("k1", "2026-12") == (400, 0.0)
+
+    def test_a_broken_redis_degrades_to_memory(self):
+        server, ledger = self._pair(broken=True)
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        assert hold is not None
+        assert hold.allowed is True
+        assert ledger.backend == "memory"
+        assert ledger.reserved_tokens("k1", "2026-12") == 400
+
+    def test_the_scripts_are_registered_once(self):
+        server, ledger = self._pair()
+        ledger.reserve_budget("k1", 1000, 100, "2026-12")
+        ledger.reserve_budget("k1", 1000, 100, "2026-12")
+        assert ledger._reserve_lua.calls == 2  # pylint: disable=protected-access
+
+
+class _MemoryOnly:
+    """
+    A Redis client that is not there — the ledger builds one when handed
+    ``None``, so this stands in for "no Redis configured" without one.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        raise ConnectionError(f"no redis ({name})")
+
+
+class TestReporterSettlesTheHold:
+    """The reporter hands the hold back when the counts are in."""
+
+    def test_reporting_releases_the_hold(self):
+        ledger = TokenUsageLedger(redis_client=_MemoryOnly())
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        UsageReporter(
+            provider=_Provider(),
+            key_id="k1",
+            ledger=ledger,
+            reservation=hold,
+        ).record(120, 30)
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+        assert hold.settled is True
+
+    def test_an_empty_answer_releases_too(self):
+        ledger = TokenUsageLedger(redis_client=_MemoryOnly())
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        UsageReporter(
+            provider=_Provider(), key_id="k1", ledger=ledger, reservation=hold
+        ).record(0, 0)
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+
+    def test_no_hold_means_no_release(self):
+        ledger = TokenUsageLedger(redis_client=_MemoryOnly())
+        UsageReporter(provider=_Provider(), key_id="k1", ledger=ledger).record(
+            10, 10
+        )
+        assert ledger.snapshot(key_id="k1")["total_tokens"] == 20
+
+    def test_a_hold_is_read_from_the_request_context(self):
+        from flask import Flask
+
+        ledger = TokenUsageLedger(redis_client=_MemoryOnly())
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+        app = Flask("reserve-test")
+        with app.test_request_context("/v1/chat/completions", method="POST"):
+            from flask import g
+
+            g.api_key_reservation = hold
+            reporter = UsageReporter(
+                provider=_Provider(), key_id="k1", ledger=ledger
+            )
+            assert reporter.reservation is hold
+            reporter.record(5, 5)
+        assert ledger.reserved_tokens("k1", "2026-12") == 0
+
+    def test_a_broken_release_does_not_break_reporting(self):
+        ledger = TokenUsageLedger(redis_client=_MemoryOnly())
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+
+        class Exploding:
+            allowed = True
+            settled = False
+            amount = 400
+
+            def settle(self, actual_tokens: int = 0) -> int:
+                raise ConnectionError("redis is down")
+
+        UsageReporter(
+            provider=_Provider(), key_id="k1", ledger=ledger, reservation=Exploding()  # type: ignore[arg-type]
+        ).record(10, 10)
+        assert ledger.snapshot(key_id="k1")["total_tokens"] == 20
+
+    def test_budget_reservation_is_a_bool(self):
+        hold = BudgetReservation(
+            ledger=TokenUsageLedger(redis_client=_MemoryOnly()),
+            key_id="k1",
+            period="2026-12",
+            amount=10,
+        )
+        assert bool(hold) is False

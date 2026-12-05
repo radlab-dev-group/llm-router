@@ -242,6 +242,23 @@ reads it before the policy check, so:
 * the read happens **before** the request is served, so a burst of concurrent requests can
   overshoot the limit by whatever is in flight. It is a budget, not a mutex.
 
+**Closing that window.** `LLM_ROUTER_USAGE_BUDGET_RESERVE` (on by default) makes an authenticated
+request *hold* a slice of the budget before it is dispatched, in a bucket of its own
+(`llm-router:usage:res:<key_id>:<YYYY-MM>`, `LLM_ROUTER_BUDGET_RESERVE_TOKENS` tokens or the
+request's own `max_tokens`). The check and the hold happen in **one Lua script** — reading the
+total and adding to it as two round trips would be exactly the race the hold exists to close —
+and the ledger counts the hold as spent, so the next concurrent request sees it.
+
+The hold is handed back when the answer reports what it really used. A request that never gets
+there (every provider failed, the worker died) keeps its hold until the reservation bucket
+expires an hour later, which is why the holds live apart from the settled counters rather than in
+them: a hold is not history, and it must be allowed to disappear.
+
+When a hold does not fit, the answer is **`429` / `budget_exceeded` with `Retry-After`** rather
+than the `403` of an exhausted budget — the budget is not spent, the requests in flight are.
+The reservation covers the **token** budget only: the price of the provider that will answer is
+not known until it answers, so the cost budget is checked against settled usage alone.
+
 **Reading it back.** The same numbers are what the client sees:
 
 ```bash

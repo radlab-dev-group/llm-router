@@ -15,7 +15,7 @@ from flask import (
     jsonify,
     g,
 )
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 
 from llm_router_api.base.constants import REST_API_LOG_LEVEL
 
@@ -27,6 +27,12 @@ from llm_router_api.core.auth.errors import (
     auth_error_response,
     auth_429_response,
 )
+
+#: ``Retry-After`` of the 429 a full reservation answers with.  The hold is
+#: released when the request in flight reports, and that is not knowable from
+#: here — the value only has to be short enough that a client retries soon and
+#: long enough that it does not spin.
+BUDGET_RESERVE_RETRY_AFTER = 30
 
 
 class AuthMiddleware:
@@ -204,10 +210,37 @@ class AuthMiddleware:
                 key_id=real_key_id,
             )
 
+        # 6. Budget reservation — the budget gate above reads the ledger, and
+        #    nothing is added to it until the answer comes back, so N concurrent
+        #    requests all pass the same check.  This request now *holds* its
+        #    slice of the budget until the reporter settles it, which is what
+        #    makes the next concurrent request see it.  Deliberately last:
+        #    before the rate‑limit check a request that was about to be
+        #    rejected would have tied up the budget for nothing.
+        reservation = self._reserve_budget(request_obj, real_key_id, permission)
+        if reservation is not None and not reservation.allowed:
+            # Transient, unlike the gate's 403: the budget is not exhausted,
+            # the requests in flight are.  Retry once they settle.
+            self.logger.debug(
+                "Budget reserved in full: key=%s budget=%s",
+                real_key_id,
+                getattr(permission, "budget_monthly_tokens", None),
+            )
+            return AuthResult(
+                allowed=False,
+                reason="budget_exceeded",
+                status_code=429,
+                headers={"Retry-After": str(BUDGET_RESERVE_RETRY_AFTER)},
+                key_id=real_key_id,
+            )
+
         # All checks passed — allow
         g.api_key_id = real_key_id
         g.api_key_prefix = key_record.get("key_prefix", "")
         g.api_key_policy = key_record.get("policy_name", "developer")
+        if reservation is not None:
+            # Where the reporter looks for the hold to release.
+            g.api_key_reservation = reservation
 
         self.logger.debug(
             "Auth OK: key=%s endpoint=%s model=%s",
@@ -376,6 +409,98 @@ class AuthMiddleware:
             )
         return None
 
+    def _reserve_budget(
+        self,
+        request_obj: Any,
+        key_id: str,
+        permission: EndpointPermission,
+    ) -> Optional[Any]:
+        """
+        Hold a slice of the key's monthly token budget for this request.
+
+        Returns ``None`` — "no hold" — when the policy declares no token
+        budget, when reservation is switched off, when the ledger is off or
+        broken, or when nothing could be estimated.  A hold that cannot be
+        taken is not a failure: the gate above already checked the settled
+        usage, and this only closes the concurrent burst.
+
+        Parameters
+        ----------
+        request_obj : Any
+            The request being authorized; ``max_tokens`` decides the hold.
+        key_id : str
+            Real key id from the key store record.
+        permission : EndpointPermission
+            Resolved permission, which carries the budget.
+
+        Returns
+        -------
+        Any
+            A :class:`~llm_router_api.core.usage.BudgetReservation` — allowed or
+            not — or ``None`` when there is no budget to hold against.
+        """
+        from llm_router_api.base.constants import (
+            BUDGET_RESERVE_TOKENS,
+            USAGE_BUDGET_RESERVE,
+        )
+
+        total = getattr(permission, "budget_monthly_tokens", None)
+        if not total or not USAGE_BUDGET_RESERVE:
+            return None
+        amount = self._reserve_estimate(request_obj, BUDGET_RESERVE_TOKENS)
+        try:
+            from llm_router_api.core.usage import get_usage_ledger
+
+            ledger = get_usage_ledger()
+            if not ledger.enabled:
+                return None
+            return ledger.reserve_budget(key_id, int(total), amount)
+        except Exception as exc:  # a broken ledger must not block auth
+            self.logger.debug("Budget reserve failed for key=%s: %s", key_id, exc)
+            return None
+
+    @staticmethod
+    def _reserve_estimate(request_obj: Any, default: int) -> int:
+        """
+        Return the tokens one in‑flight request holds.
+
+        The request's own ceiling when it declares one — every provider names
+        it differently — and the configured default otherwise.  It is a
+        placeholder rather than a prediction: the hold is settled against the
+        real count when the answer arrives.
+
+        Parameters
+        ----------
+        request_obj : Any
+            The request being authorized.
+        default : int
+            Fallback hold, in tokens.
+
+        Returns
+        -------
+        int
+            Tokens to hold; never negative.
+        """
+        try:
+            if getattr(request_obj, "is_json", False):
+                data = request_obj.get_json(silent=True)
+                if isinstance(data, dict):
+                    for field in (
+                        "max_tokens",
+                        "max_completion_tokens",
+                        "max_new_tokens",
+                        "num_predict",
+                    ):
+                        value = data.get(field)
+                        if value is None or isinstance(value, bool):
+                            continue
+                        number = int(value)
+                        if number > 0:
+                            return number
+        except Exception as exc:  # an unreadable body is not worth failing on
+            _ = exc
+        return max(0, int(default))
+
     def _usage_used(self, key_id: str) -> Tuple[Optional[int], Optional[float]]:
         """
         Return what *key_id* has used this month, in tokens and in USD.
@@ -532,8 +657,10 @@ def install_auth_middleware(
 
         # Auth failure
         if not result.allowed:
-            # Special handling for 429
-            if result.reason == "rate_limit":
+            # Special handling for 429 — the rate limiter and the budget
+            # reservation both answer with one, and both want the
+            # OpenAI‑shaped body and the ``Retry-After`` header.
+            if result.status_code == 429:
                 retry_after = result.headers.get("Retry-After", "60")
                 response = jsonify(auth_429_response(retry_after))
                 response.status_code = 429

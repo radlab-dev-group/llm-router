@@ -37,6 +37,7 @@ from llm_router_api.core.auth.policies.model import (  # noqa: E402
 )
 from llm_router_api.core.auth.rate_limiter import RedisRateLimiter  # noqa: E402
 from llm_router_api.core.usage import TokenUsageLedger  # noqa: E402
+from llm_router_api.core.usage import UsageReporter  # noqa: E402
 from llm_router_api.tests.test_auth_middleware import (  # noqa: E402
     FakeRequest,
     FakeStore,
@@ -612,3 +613,271 @@ class TestCostBudgetMiddleware:
 
         real.record("key-test", "aws/claude-4-opus", 0, 0 + 1, cost_usd=10.0)
         assert _authorize(middleware, real, monkeypatch).allowed is False
+
+
+# ---------------------------------------------------------------------------
+# The reservation: a budget the requests in flight also see.
+# ---------------------------------------------------------------------------
+class _ReservingLedger:
+    """
+    A ledger that can hold a budget — the fake above only reads.
+
+    Delegates the reads to a real in‑memory ledger and keeps the holds in the
+    same place, so the middleware sees one object that behaves like the
+    production one.
+    """
+
+    def __init__(
+        self,
+        tokens: int = 0,
+        cost: float = 0.0,
+        enabled: bool = True,
+    ) -> None:
+        self._tokens = tokens
+        self._cost = cost
+        self.enabled = enabled
+        self.holds: List[int] = []
+        self.released: List[int] = []
+        self.refused: List[int] = []
+
+    def used_totals(
+        self, key_id: str, period: Optional[str] = None
+    ) -> Tuple[int, float]:
+        return int(self._tokens or 0) + sum(self.holds), float(self._cost)
+
+    def reserve_budget(self, key_id, budget, amount, period=None):
+        total = int(self._tokens or 0) + sum(self.holds)
+        if total + amount > int(budget):
+            self.refused.append(amount)
+            return _Hold(ledger=self, amount=amount, allowed=False)
+        self.holds.append(amount)
+        return _Hold(ledger=self, amount=amount, allowed=True)
+
+    def release(self, reservation):
+        if reservation.amount in self.holds:
+            self.holds.remove(reservation.amount)
+        self.released.append(reservation.amount)
+        return sum(self.holds)
+
+
+class _Hold:
+    """The slice of the fake ledger's budget one request holds."""
+
+    def __init__(self, ledger: _ReservingLedger, amount: int, allowed: bool) -> None:
+        self._ledger = ledger
+        self.amount = amount
+        self.allowed = allowed
+        self.settled = False
+
+    def settle(self, actual_tokens: int = 0) -> int:
+        self.settled = True
+        return self._ledger.release(self)
+
+
+def _reserve_middleware(
+    ledger: Any,
+    monkeypatch: Any,
+    budget: Optional[int] = 1000,
+    reserve_tokens: int = 400,
+    json_data: Optional[dict] = None,
+) -> Tuple[AuthMiddleware, Any]:
+    """Return a middleware with a budget and a reservation‑capable ledger."""
+    import llm_router_api.base.constants as constants
+
+    monkeypatch.setattr(constants, "USAGE_BUDGET_RESERVE", True)
+    monkeypatch.setattr(constants, "BUDGET_RESERVE_TOKENS", reserve_tokens)
+    monkeypatch.setattr(usage_module, "get_usage_ledger", lambda: ledger)
+    policy = (
+        _policy(budget_monthly_tokens=budget) if budget is not None else _policy()
+    )
+    middleware = _middleware(ledger, policy=policy)
+    request = FakeRequest(
+        path="/v1/chat/completions",
+        method="POST",
+        headers=_bearer(),
+        json_data=json_data,
+    )
+    return middleware, request
+
+
+class TestBudgetReservation:
+    """
+    The hold a request takes while it is in flight.
+
+    The gate reads the ledger *before* the request is served, so N concurrent
+    requests all see the same total and all pass.  A hold closes that window —
+    and a request that is about to be rate‑limited must not tie up the budget
+    on the way out.
+    """
+
+    def test_an_allowed_request_holds_its_slice(self, monkeypatch):
+        ledger = _ReservingLedger()
+        middleware, request = _reserve_middleware(ledger, monkeypatch)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+        assert ledger.holds == [400]
+
+    def test_the_hold_is_stashed_for_the_reporter(self, monkeypatch):
+        ledger = _ReservingLedger()
+        middleware, request = _reserve_middleware(ledger, monkeypatch)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+            hold = getattr(g, "api_key_reservation", None)
+            assert hold is not None
+            assert hold.amount == 400
+            hold.settle(100)
+        assert ledger.released == [400]
+        assert ledger.holds == []
+
+    def test_the_next_request_sees_the_hold(self, monkeypatch):
+        ledger = _ReservingLedger(tokens=0)
+        middleware, request = _reserve_middleware(ledger, monkeypatch, budget=1000)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+            # 600 of the 1000 are held, so 500 more still fit.
+            second = middleware.get_auth_result(request)
+            assert second.allowed is True
+            assert getattr(g, "api_key_reservation", None) is not None
+
+    def test_a_request_that_does_not_fit_is_answered_with_429(self, monkeypatch):
+        ledger = _ReservingLedger(tokens=800)
+        middleware, request = _reserve_middleware(ledger, monkeypatch, budget=1000)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            result = middleware.get_auth_result(request)
+        assert result.allowed is False
+        assert result.reason == "budget_exceeded"
+        assert result.status_code == 429
+        assert result.headers["Retry-After"] == "30"
+        assert ledger.holds == []
+
+    def test_the_estimate_comes_from_the_request(self, monkeypatch):
+        ledger = _ReservingLedger()
+        middleware, request = _reserve_middleware(
+            ledger,
+            monkeypatch,
+            budget=100_000,
+            reserve_tokens=400,
+            json_data={"max_tokens": 2048},
+        )
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+            hold = getattr(g, "api_key_reservation", None)
+            assert hold is not None
+            assert hold.amount == 2048
+
+    def test_anthropic_and_ollama_name_their_ceiling_differently(self, monkeypatch):
+        ledger = _ReservingLedger()
+        for field in ("max_completion_tokens", "max_new_tokens", "num_predict"):
+            ledger.holds.clear()
+            middleware, request = _reserve_middleware(
+                ledger,
+                monkeypatch,
+                budget=100_000,
+                json_data={field: 777},
+            )
+            app = Flask("reserve-test")
+            with app.test_request_context(
+                "/v1/chat/completions", method="POST", headers=_bearer()
+            ):
+                assert middleware.get_auth_result(request).allowed is True
+                hold = getattr(g, "api_key_reservation", None)
+                assert hold is not None
+                assert hold.amount == 777
+
+    def test_the_configured_default_is_the_fallback(self, monkeypatch):
+        ledger = _ReservingLedger()
+        middleware, request = _reserve_middleware(
+            ledger, monkeypatch, budget=100_000, reserve_tokens=1234
+        )
+        assert (
+            AuthMiddleware._reserve_estimate(request, 1234) == 1234  # noqa: SLF001
+        )
+
+    def test_a_key_without_a_token_budget_holds_nothing(self, monkeypatch):
+        ledger = _ReservingLedger()
+        middleware, request = _reserve_middleware(ledger, monkeypatch, budget=None)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+            assert getattr(g, "api_key_reservation", None) is None
+        assert ledger.holds == []
+
+    def test_the_switch_turns_it_off(self, monkeypatch):
+        import llm_router_api.base.constants as constants
+
+        ledger = _ReservingLedger()
+        monkeypatch.setattr(constants, "USAGE_BUDGET_RESERVE", False)
+        monkeypatch.setattr(usage_module, "get_usage_ledger", lambda: ledger)
+        middleware = _middleware(ledger, policy=_policy(budget_monthly_tokens=1000))
+        request = FakeRequest(
+            path="/v1/chat/completions", method="POST", headers=_bearer()
+        )
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+        assert ledger.holds == []
+
+    def test_a_ledger_that_is_off_holds_nothing(self, monkeypatch):
+        ledger = _ReservingLedger(enabled=False)
+        middleware, request = _reserve_middleware(ledger, monkeypatch)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+        assert ledger.holds == []
+
+    def test_a_ledger_that_raises_does_not_block_the_request(self, monkeypatch):
+        class Exploding:
+            enabled = True
+
+            def used_totals(self, key_id, period=None):
+                return 0, 0.0
+
+            def reserve_budget(self, *args, **kwargs):
+                raise ConnectionError("redis is down")
+
+        middleware, request = _reserve_middleware(Exploding(), monkeypatch)
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+
+    def test_a_real_ledger_holds_and_releases(self, monkeypatch):
+        """The actual ledger, end to end: hold, then the answer settles it."""
+        real = TokenUsageLedger(redis_client=None)
+        middleware, request = _reserve_middleware(
+            real, monkeypatch, budget=100_000, reserve_tokens=500
+        )
+        app = Flask("reserve-test")
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", headers=_bearer()
+        ):
+            assert middleware.get_auth_result(request).allowed is True
+            hold = getattr(g, "api_key_reservation", None)
+            assert real.used_totals("key-test")[0] == 500
+            reporter = UsageReporter(
+                provider=None, key_id="key-test", ledger=real, reservation=hold
+            )
+            reporter.record(120, 30)
+        assert real.used_totals("key-test") == (150, 0.0)

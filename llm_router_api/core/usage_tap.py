@@ -266,7 +266,11 @@ class UsageTap:
             USAGE_TRACKING,
         )
 
-        from llm_router_api.core.usage import UsageReporter, current_key_id
+        from llm_router_api.core.usage import (
+            UsageReporter,
+            current_key_id,
+            current_reservation,
+        )
 
         if not USAGE_TRACKING or api_model_provider is None:
             return None
@@ -278,10 +282,12 @@ class UsageTap:
         # when the stream ends, which is after the view returned and therefore
         # often after Flask popped the request context — ``flask.g`` would be
         # gone and every stream would land in the anonymous bucket.
+        # The budget hold is captured for the same reason.
         reporter = UsageReporter(
             metrics=metrics,
             provider=api_model_provider,
             key_id=current_key_id(),
+            reservation=current_reservation(),
         )
         api_type = str(getattr(api_model_provider, "api_type", "") or "")
         provider_options = (
