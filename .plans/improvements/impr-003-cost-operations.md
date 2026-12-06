@@ -257,30 +257,63 @@ czego nowego.
 
 ---
 
-## 9. Ratchet mypy — co zostało i dlaczego
+## 9. Ratchet mypy — 38 findingów, 27 odłożone
 
 `scripts/lint-gate.sh mypy` na branchu pokazał **+38** (api 593/580, CLI
 124/99). Po przeglądzie:
 
 * **21** findingów w `llm_router_api` — w plikach, które ta runda ruszyła
   (adnotacje, `str(...)` na ustawieniach tracingu, gardy na `self._redis`).
-  Naprawione: **562/580**, czyli 8 pod baseline.
+  Naprawione w `74cf4b6` → **562/580**.
 * **19** w `llm_router_cli` — **scope drag**: `config validate` importuje
-  `config_schema`, który ciągnie `api_types.dispatcher` → `vertex_ai` →
-  `auth/google.py` do grafu analizy CLI. Na `main` `mypy llm_router_cli`
-  analizował **zero** plików `core/api_types/`; teraz 21 findingów, z tego
-  dawnych. Naprawione cztery naprawdę problematyczne (vllm `PARAMS_MAPPING_FROM_TO`
-  na krotki z adnotacją, `Dict` → `Dict[str, Any]` w ollama/openai, zdublowana
-  adnotacja `body` w bedrock) → **108/99**.
-* **Reszta (9)** to dryf środowiska: `mypy-boto3`/`mypy-google` — `boto3` i
-  `google-auth` są w `requirements-aws.txt` / `requirements-google.txt`, a job
-  lintu instaluje tylko `.[api]` + auth + dev. W CI tych 9 nie ma (brak
-  modułów → komentarze `ignore` są użyte, brak błędów „unused"), lokalnie są.
-  Skrypt sam na to mówi: *the reference environment is the CI job*.
+  `config_schema`, który ciągnie `api_types.dispatcher` → `vertex_ai` /
+  `bedrock` → `auth/google.py` i `auth/aws.py` do grafu analizy CLI. Na `main`
+  `mypy llm_router_cli` analizował **zero** plików `core/api_types/`. Cztery
+  naprawione od razu (vllm `PARAMS_MAPPING_FROM_TO` na krotki z adnotacją,
+  `Dict` → `Dict[str, Any]` w ollama/openai, zdublowana adnotacja `body` w
+  bedrock); **dziewięć** zostało w `core/api_types/auth/`.
 
-Świadomie **nie** ruszane `auth/google.py` / `auth/aws.py`: fixes tam są
-zależne od tego, czy opcjonalny extra jest zainstalowany, czyli zamiana
-runtime'owego `try/except ImportError` na kosmetykę typów.
+### 9.1 Dziewięć, które zostały — i dlaczego trzeba je było zmierzyć
+
+Pierwsza hipoteza („dryf środowiska, w CI tych nine nie ma") przesądzałaby o
+tym, czy job lintu na tej gałęzi jest zielony, więc zamiast zgadywać oba
+środowiska zmierzono: `boto3` i `google-auth` odłożono z
+`~/.local/lib/python3.10/site-packages` i mypy przebiegnięto ponownie.
+
+* Job lintu instaluje `.[api]` (= `requirements.txt`) + auth + dev, czyli
+  **żadnego** z opcjonalnych vendorów. Ale `google-auth` **ma `py.typed`**, więc
+  na maszynie deweloperskiej, gdzie jest zainstalowany, mypy widzi prawdziwe
+  typy i raportuje *inne* błędy niż tam, gdzie go nie ma.
+* Bez extrasów: `aws.py` → 0, `google.py` → 6. Z extrasami: `aws.py` → 2,
+  `google.py` → 4. Czyli CLI miał **105** w widoku CI i **103** lokalnie — oba
+  powyżej 99, więc ratchet puszczałby czerwoną gałąź nie tylko u siebie.
+* Pułapka metodologiczna: mypy bez `--no-sqlite-cache` trzyma w cache wynik
+  *„module is installed, but missing library stubs"*, więc przebieg na ciepłym
+  cache po odłożeniu paczek pokazał stan sprzed odłożenia. Wszystkie liczby
+  powyżej to przebiegi z `scripts/lint-gate.sh` (który sam dokleja
+  `--no-sqlite-cache`) albo z jawną flagą.
+
+### 9.2 Co z tym zrobiono
+
+1. **`mypy.ini`** — `[mypy-boto3.*]` i `[mypy-google.*]` z
+   `ignore_missing_imports`: dokładnie ta sama obsługa, co `jsonschema` /
+   `opentelemetry.exporter` dodane w tej rundzie. To opcjonalni vendorzy,
+   instalowani tylko tam, gdzie korzysta z nich ich provider.
+2. **Cztery `# type: ignore[import-not-found]`** w `auth/aws.py` i
+   `auth/google.py` wyczyszczone — po sekcji w `mypy.ini` nie są potrzebne, a
+   te, które zostają, stają się `unused-ignore` w jednym ze środowisk.
+3. **`auth/google.py` pod `if TYPE_CHECKING:`** — bez tego mypy widzi albo
+   `Request = None` jako przypisanie do typu (`Cannot assign to a type`), albo,
+   gdy extra jest nieobecny, `no-redef` deklaracji. Pod `TYPE_CHECKING` analiza
+   widzi gałąź „extra zainstalowany", interpretator — gałąź runtime'ową, więc
+   plik sprawdza się tak samo z extra i bez. Ten sam idiom, co w
+   `monitor/keep_alive.py`.
+4. **`scripts/lint-baselines.txt`** — `MYPY_llm_router_api` 580 → **553**
+   (odłożone 27 findingów). `MYPY_llm_router_cli` zostaje **99**, i to jest
+   teraz liczba prawdziwa w obu środowiskach, a nie przybliżenie.
+
+Wynik: **api 553 (27 pod baseline) · lib 0 · cli 99 (at baseline)** —
+*all checks within their baselines*.
 
 ---
 
