@@ -25,22 +25,30 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, cast
 
 logger = logging.getLogger(__name__)
 
-try:  # optional dependency – see the module docstring
-    from google.auth.transport.requests import (  # type: ignore[import-not-found]
-        Request,
-    )
-except ImportError:  # pragma: no cover - exercised via mock in tests
-    Request = None
-    try:
-        from google import auth as google_auth  # type: ignore[import-not-found]
-    except ImportError:
-        google_auth = None
-else:
+# google-auth is an optional extra, so this module is type-checked with it
+# installed and without, and the two readings disagree: with it, mypy sees the
+# real names and refuses `Request = None`; without it, the same import reads as
+# a redefinition of the name the fallback binds.  `TYPE_CHECKING` keeps the
+# analysis on the first reading and leaves the fallbacks to the interpreter.
+if TYPE_CHECKING:  # pragma: no cover - annotation only
+    from google.auth.transport.requests import Request
+
     from google import auth as google_auth
+else:
+    try:  # optional dependency – see the module docstring
+        from google.auth.transport.requests import Request
+    except ImportError:  # pragma: no cover - exercised via mock in tests
+        Request = None
+        try:
+            from google import auth as google_auth
+        except ImportError:
+            google_auth = None
+    else:
+        from google import auth as google_auth
 
 _GOOGLE_AUTH_AVAILABLE = google_auth is not None and Request is not None
 
@@ -171,11 +179,12 @@ class GoogleAccessTokenProvider:
     @staticmethod
     def _build_credentials(scopes: List[str], credentials_file: str) -> Any:
         if credentials_file:
-            from google.oauth2 import (  # type: ignore[import-not-found]
-                service_account,
-            )
+            from google.oauth2 import service_account
 
-            return service_account.Credentials.from_service_account_file(
+            # `from_service_account_file` carries no annotations, so calling it
+            # from a typed context is an untyped call — the cast reads the class
+            # as what the import resolves to when the extra is absent anyway.
+            return cast(Any, service_account.Credentials).from_service_account_file(
                 credentials_file, scopes=scopes
             )
         credentials, _project = google_auth.default(scopes=scopes)
