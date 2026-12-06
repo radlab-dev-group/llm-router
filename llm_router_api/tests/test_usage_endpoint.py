@@ -188,7 +188,10 @@ class TestByModel:
 
     def test_rows_are_included_by_default(self, monkeypatch):
         rows = _report(key_id="k1", monkeypatch=monkeypatch)["by_model"]
-        assert [row["model"] for row in rows] == ["claude-4-opus", "google_gemma-3"]
+        assert [row["model"] for row in rows] == [
+            "claude-4-opus",
+            "google/gemma-3",
+        ]
 
     def test_false_skips_the_rows(self, monkeypatch):
         body = _report({"by_model": "false"}, key_id="k1", monkeypatch=monkeypatch)
@@ -207,7 +210,7 @@ class TestByModel:
         body = _report({"key_id": "fresh"}, key_id="fresh", monkeypatch=monkeypatch)
         assert [row["model"] for row in body["by_model"]] == [
             "claude-4-opus",
-            "google_gemma-3",
+            "google/gemma-3",
         ]
 
     def test_an_empty_ledger_has_no_rows(self, monkeypatch):

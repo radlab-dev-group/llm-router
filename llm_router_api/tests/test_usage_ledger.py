@@ -22,6 +22,7 @@ from llm_router_api.core.usage import (  # noqa: E402
     ANONYMOUS_KEY_ID,
     FIELD_COST,
     FIELD_INPUT,
+    FIELD_MODEL_NAME,
     FIELD_OUTPUT,
     FIELD_REQUESTS,
     FIELD_RESERVED,
@@ -53,6 +54,10 @@ class _FakePipe:
         self._queue.append(("hincrby", bucket, field, amount))
         return self
 
+    def hset(self, bucket: str, field: str, value: Any) -> "_FakePipe":
+        self._queue.append(("hset", bucket, field, value))
+        return self
+
     def expire(self, bucket: str, seconds: int) -> "_FakePipe":
         self._queue.append(("expire", bucket, seconds))
         return self
@@ -69,7 +74,7 @@ class FakeRedis:
     """Minimal fake for hashes, SCAN and pipelines."""
 
     def __init__(self, broken: bool = False) -> None:
-        self.hashes: Dict[str, Dict[str, int]] = {}
+        self.hashes: Dict[str, Dict[str, Any]] = {}
         self.ttl: Dict[str, int] = {}
         self.pipelines = 0
         self.broken = broken
@@ -85,6 +90,10 @@ class FakeRedis:
             entry = self.hashes.setdefault(bucket, {})
             entry[field] = entry.get(field, 0) + amount
             return entry[field]
+        if kind == "hset":
+            _, bucket, field, value = command
+            self.hashes.setdefault(bucket, {})[field] = value
+            return 1
         if kind == "expire":
             _, bucket, seconds = command
             self.ttl[bucket] = seconds
@@ -290,9 +299,19 @@ class TestMemoryLedger:
         ledger.record("k1", "google/gemma-3", 100, 20, 0.25, period="2026-12")
         ledger.record("k1", "claude-4-opus", 300, 50, 8.25, period="2026-12")
         rows = ledger.snapshot(key_id="k1", period="2026-12")["by_model"]
-        assert [row["model"] for row in rows] == ["claude-4-opus", "google_gemma-3"]
+        assert [row["model"] for row in rows] == [
+            "claude-4-opus",
+            "google/gemma-3",
+        ]
         assert rows[0]["cost_usd"] == 8.25
         assert sum(row["total_tokens"] for row in rows) == 470
+
+    def test_the_rollup_reports_the_name_not_its_slug(self):
+        """``mock/echo`` and ``mock_echo`` slug to one key; the name must not."""
+        ledger = self._ledger()
+        ledger.record("k1", "mock/echo", 10, 5, period="2026-12")
+        rows = ledger.snapshot(key_id="k1", period="2026-12")["by_model"]
+        assert [row["model"] for row in rows] == ["mock/echo"]
 
     def test_by_model_can_be_skipped(self):
         ledger = self._ledger()
@@ -344,6 +363,36 @@ class TestRedisLedger:
         assert server.hashes[bucket_key("k1", "2026-12")][FIELD_COST] == 0
         ledger.record("k1", "m1", 1, 1, 1.4e-6, period="2026-12")
         assert server.hashes[bucket_key("k1", "2026-12")][FIELD_COST] == 1
+
+    def test_the_rollup_carries_the_name_beside_the_numbers(self):
+        server, ledger = self._pair()
+        ledger.record("k1", "gpt-oss:120b", 10, 5, period="2026-12")
+        rollup = model_bucket_key("gpt-oss:120b", "2026-12")
+        assert server.hashes[rollup][FIELD_MODEL_NAME] == "gpt-oss:120b"
+        assert server.hashes[rollup][FIELD_INPUT] == 10
+        rows = ledger.snapshot(key_id="k1", period="2026-12")["by_model"]
+        assert [row["model"] for row in rows] == ["gpt-oss:120b"]
+
+    def test_the_key_bucket_carries_no_name(self):
+        """Only the roll-up is keyed by a slug, so only it has to say."""
+        server, ledger = self._pair()
+        ledger.record("k1", "mock/echo", 10, 5, period="2026-12")
+        key_bucket = server.hashes[bucket_key("k1", "2026-12")]
+        assert FIELD_MODEL_NAME not in key_bucket
+
+    def test_a_bucket_without_a_name_falls_back_to_its_slug(self):
+        """A bucket written before the name was stored still reports."""
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server, retention_days=40)
+        server.hashes[model_bucket_key("mock/echo", "2026-12")] = {
+            FIELD_REQUESTS: 1,
+            FIELD_INPUT: 10,
+            FIELD_OUTPUT: 5,
+            FIELD_COST: 0,
+        }
+        rows = ledger.snapshot(period="2026-12")["by_model"]
+        assert [row["model"] for row in rows] == ["mock_echo"]
+        assert rows[0]["total_tokens"] == 15
 
     def test_model_without_a_name_skips_the_rollup(self):
         server, ledger = self._pair()

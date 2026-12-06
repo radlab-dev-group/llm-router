@@ -773,9 +773,7 @@ class TestProviderEndToEnd:
         )
         usage = client.get("/api/usage").get_json()
         models = {row["model"]: row for row in usage["body"]["by_model"]}
-        assert any(name.startswith("mock_echo") for name in models)
-        row = next(
-            row for name, row in models.items() if name.startswith("mock_echo")
-        )
+        assert any(name.startswith("mock/") for name in models)
+        row = next(row for name, row in models.items() if name.startswith("mock/"))
         assert row["requests"] >= 1
         assert row["input_tokens"] > 0

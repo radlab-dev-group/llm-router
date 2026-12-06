@@ -51,6 +51,13 @@ FIELD_INPUT = "input_tokens"
 FIELD_OUTPUT = "output_tokens"
 FIELD_COST = "cost_micro"
 
+#: Hash field of a **model** roll‑up bucket: the name the model is
+#: known by.  The bucket's own key carries the model's slug (no ``:``,
+#: no ``/``) and a slug cannot be read back — ``mock/echo`` and
+#: ``mock_echo`` slug to the same key — so the name travels with the
+#: numbers instead of being guessed out of the key.
+FIELD_MODEL_NAME = "model_name"
+
 #: Prefix of the **reservation** buckets — the holds of the requests that are
 #: in flight, kept apart from the settled history on purpose.  A hold is not
 #: usage: it has to disappear when the answer settles, and a worker that dies
@@ -405,7 +412,7 @@ class TokenUsageLedger:
         from llm_router_api.base.constants import USAGE_RETENTION_DAYS
 
         self._lock = threading.Lock()
-        self._memory: Dict[str, Dict[str, int]] = {}
+        self._memory: Dict[str, Dict[str, Any]] = {}
         self._retention_seconds = (
             max(1, int(retention_days or USAGE_RETENTION_DAYS)) * 86400
         )
@@ -483,26 +490,35 @@ class TokenUsageLedger:
             FIELD_COST: int(round(max(0.0, cost_usd) * MICRO_UNITS)),
         }
 
-        buckets = [bucket_key(key_id or ANONYMOUS_KEY_ID, label)]
+        buckets: List[Tuple[str, str]] = [
+            (bucket_key(key_id or ANONYMOUS_KEY_ID, label), "")
+        ]
         if model_name:
-            buckets.append(model_bucket_key(model_name, label))
+            buckets.append((model_bucket_key(model_name, label), model_name))
 
         if self._record_redis(buckets, increments):
             return
-        for bucket in buckets:
-            self._record_memory(bucket, increments)
+        for bucket, name in buckets:
+            self._record_memory(bucket, increments, model_name=name)
 
-    def _record_redis(self, buckets: List[str], increments: Dict[str, int]) -> bool:
+    def _record_redis(
+        self, buckets: List[Tuple[str, str]], increments: Dict[str, int]
+    ) -> bool:
         """
         Write the increments to Redis; return ``False`` to fall back.
+
+        Each bucket comes with the name it belongs to — empty for a key's own
+        bucket, the model's name for a roll‑up, whose key only carries the slug.
         """
         if self._redis is None:
             return False
         try:
             pipe = self._redis.pipeline()
-            for bucket in buckets:
+            for bucket, name in buckets:
                 for field, value in increments.items():
                     pipe.hincrby(bucket, field, value)
+                if name:
+                    pipe.hset(bucket, FIELD_MODEL_NAME, name)
                 pipe.expire(bucket, self._retention_seconds)
             pipe.execute()
             return True
@@ -511,14 +527,23 @@ class TokenUsageLedger:
             self._redis_broken = True
             return False
 
-    def _record_memory(self, bucket: str, increments: Dict[str, int]) -> None:
+    def _record_memory(
+        self, bucket: str, increments: Dict[str, int], model_name: str = ""
+    ) -> None:
         """
-        Add the increments to the in‑memory ledger.
+        Add the increments to the in‑memory ledger, and the name of a
+        roll‑up's model beside them.
+
+        The store holds ``Any`` rather than ``int`` because of that name: the
+        counters are ints, and the one field that is not a counter is text —
+        which is also how ``_read_bucket`` reads a bucket back.
         """
         with self._lock:
             entry = self._memory.setdefault(bucket, {})
             for field, value in increments.items():
                 entry[field] = entry.get(field, 0) + value
+            if model_name:
+                entry[FIELD_MODEL_NAME] = model_name
 
     # ------------------------------------------------------------------ #
     # Read
@@ -633,12 +658,17 @@ class TokenUsageLedger:
     def _model_rows(self, label: str) -> List[Dict[str, Any]]:
         """
         Return the per‑model roll‑up rows recorded in *label*.
+
+        The names come from the buckets, not from their keys: a key holds the
+        slug, and a bucket written before the name was stored has nothing
+        better to show than that slug.
         """
         rows: List[Dict[str, Any]] = []
-        for model_name in self._list_models(label):
-            data = self._read_bucket(model_bucket_key(model_name, label))
+        for slug in self._list_models(label):
+            data = self._read_bucket(model_bucket_key(slug, label))
             if not data:
                 continue
+            model_name = str(data.get(FIELD_MODEL_NAME) or slug)
             prompt = int(data.get(FIELD_INPUT) or 0)
             completion = int(data.get(FIELD_OUTPUT) or 0)
             rows.append(
@@ -699,18 +729,27 @@ class TokenUsageLedger:
                 found.add(name)
         return sorted(found)
 
-    def _read_bucket(self, bucket: str) -> Dict[str, int]:
+    def _read_bucket(self, bucket: str) -> Dict[str, Any]:
         """
         Read one bucket, from Redis first and memory as the fallback.
+
+        Counters come back as ints; the one field that is not a counter — the
+        name of a roll‑up bucket's model — comes back as the text it was
+        written as.
         """
         if self._redis is not None and not self._redis_broken:
             try:
                 raw = self._redis.hgetall(bucket) or {}
                 if raw:
-                    return {
-                        _decode(field): int(value or 0)
-                        for field, value in raw.items()
-                    }
+                    data: Dict[str, Any] = {}
+                    for field, value in raw.items():
+                        name = _decode(field)
+                        data[name] = (
+                            str(_decode(value))
+                            if name == FIELD_MODEL_NAME
+                            else int(value or 0)
+                        )
+                    return data
             except Exception as exc:  # pragma: no cover - defensive
                 logger.debug("[usage] Redis read failed: %s", exc)
                 self._redis_broken = True
