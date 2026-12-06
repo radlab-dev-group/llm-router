@@ -85,9 +85,7 @@ class TestStrategiesRegistry:
             is FirstAvailableOptimNWorkersStrategy
         )
         assert STRATEGIES[BalanceStrategies.CHEAPEST] is CheapestStrategy
-        assert (
-            STRATEGIES[BalanceStrategies.COST_WEIGHTED] is CostWeightedStrategy
-        )
+        assert STRATEGIES[BalanceStrategies.COST_WEIGHTED] is CostWeightedStrategy
 
 
 class TestBuildSharedRedisClient:
