@@ -670,7 +670,7 @@ class AuthMiddleware:
 def install_auth_middleware(
     flask_app: Flask,
     store,
-    auth_config: dict,
+    auth_config: Dict[str, Any],
     redis_client=None,
 ) -> None:
     """

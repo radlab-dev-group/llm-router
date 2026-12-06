@@ -394,7 +394,9 @@ class HttpRequestExecutor:
     # --------------------------------------------------------------------- #
     # Private helpers
     # --------------------------------------------------------------------- #
-    def _local_stream(self, api_model_provider: ApiModel, params: Dict[str, Any]):
+    def _local_stream(
+        self, api_model_provider: ApiModel, params: Dict[str, Any]
+    ) -> Iterator[bytes]:
         """
         Relay the frames of a provider that answers in process.
 
@@ -484,7 +486,7 @@ class HttpRequestExecutor:
         params: Dict[str, Any],
         headers: Optional[Dict[str, Any]] = None,
         api_model_provider: Optional[ApiModel] = None,
-    ):
+    ) -> Any:
         """
         Send a separate request for each ``user``‑role message.
 

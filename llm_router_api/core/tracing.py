@@ -283,7 +283,7 @@ def install_request_context(
             _formatter_with_request_id(handler)
 
     @flask_app.before_request
-    def _start_request_id():  # pragma: no cover - exercised through the app
+    def _start_request_id() -> None:  # pragma: no cover - exercised through the app
         ident = request_context.start_request_id(
             request_id_from_headers(request.headers)
         )
@@ -294,7 +294,9 @@ def install_request_context(
         return None
 
     @flask_app.after_request
-    def _echo_request_id(response):  # pragma: no cover - exercised through the app
+    def _echo_request_id(
+        response: Any,
+    ) -> Any:  # pragma: no cover - exercised through the app
         ident = request_context.current_request_id()
         if ident:
             # Echo what the client sent, or tell it what we called the request.
@@ -346,13 +348,16 @@ def init_tracing(
         enabled = bool(getattr(_constants, "TRACING_ENABLED", False))
     if not enabled:
         return False
-    service = service_name or getattr(
+    # Every setting below is read with a default and then used as text, so a
+    # variable set to None in the environment reads as the default rather than
+    # as a crash three frames later.
+    declared_service = service_name or getattr(
         _constants, "TRACING_SERVICE_NAME", "llm-router"
     )
-    kind = (
-        (exporter or getattr(_constants, "TRACING_EXPORTER", "otlp")).strip().lower()
-    )
-    url = endpoint or getattr(_constants, "TRACING_OTLP_ENDPOINT", "")
+    service = str(declared_service or "")
+    declared_kind = exporter or getattr(_constants, "TRACING_EXPORTER", "otlp")
+    kind = str(declared_kind or "").strip().lower()
+    url = str(endpoint or getattr(_constants, "TRACING_OTLP_ENDPOINT", "") or "")
 
     try:
         from opentelemetry.sdk.resources import Resource

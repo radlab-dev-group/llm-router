@@ -871,7 +871,7 @@ class TokenUsageLedger:
         Return the registered reserve script, building it once.
         """
         script = getattr(self, "_reserve_lua", None)
-        if script is None:
+        if script is None and self._redis is not None:
             script = self._redis.register_script(_RESERVE_LUA)
             self._reserve_lua = script
         return script
@@ -881,7 +881,7 @@ class TokenUsageLedger:
         Return the registered release script, building it once.
         """
         script = getattr(self, "_release_lua", None)
-        if script is None:
+        if script is None and self._redis is not None:
             script = self._redis.register_script(_RELEASE_LUA)
             self._release_lua = script
         return script

@@ -14,7 +14,7 @@ import uuid
 import redis
 import bcrypt
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from llm_router_api.base.constants import LLM_ROUTER_AUTH_REDIS_PROTOCOL
 from llm_router_api.core.auth.key_generator import bcrypt_password
@@ -298,7 +298,7 @@ class RedisKeyStore(KeyStoreInterface):
                 self._redis.delete(self._index_key(old_index))
         self._redis.delete(self._key(key_id))
 
-    async def list_keys(self) -> List[dict]:
+    async def list_keys(self) -> List[Dict[str, Any]]:
         result = []
         cursor = 0
         while True:
@@ -335,7 +335,7 @@ class RedisKeyStore(KeyStoreInterface):
         Update last_used_at for a key.
         """
 
-        raw = self._redis.get(self._key(key_id))
+        raw: Any = self._redis.get(self._key(key_id))
         if not raw:
             return
         record = json.loads(raw)

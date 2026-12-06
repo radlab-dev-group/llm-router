@@ -191,9 +191,9 @@ class CheapestStrategy(ChooseProviderStrategyI):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Return the cheapest provider of *model_name*.
 
@@ -222,7 +222,7 @@ class CheapestStrategy(ChooseProviderStrategyI):
 
         input_tokens, output_tokens = self._shape(options)
 
-        best: Optional[Dict] = None
+        best: Optional[Dict[str, Any]] = None
         best_cost: Optional[float] = None
         for provider in providers:
             cost = estimated_request_cost(provider, input_tokens, output_tokens)
@@ -299,7 +299,7 @@ class CostWeightedStrategy(WeightedStrategy):
 
     def _normalized_weights(
         self,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
     ) -> List[float]:
         """

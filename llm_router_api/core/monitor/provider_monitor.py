@@ -349,7 +349,7 @@ class RedisProviderMonitor:
             Redis hash key where the status should be stored
             (e.g. ``availability:<model_name>``).
         """
-        provider_id = provider.get("id")
+        provider_id = str(provider.get("id") or "")
         # ``.get`` — providers without an ``api_type`` field must not crash
         # the monitor (KeyError used to take the worker down).
         api_type = provider.get("api_type")

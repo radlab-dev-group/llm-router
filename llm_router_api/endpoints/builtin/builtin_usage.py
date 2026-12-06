@@ -14,7 +14,7 @@ still owns the aggregates (``llm_router_tokens_total`` /
 metric label would not survive.
 """
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
 
@@ -55,9 +55,10 @@ class Usage(EndpointWithHttpRequestI):
 
     EP_DONT_NEED_GUARDRAIL_AND_MASKING = True
 
-    REQUIRED_ARGS = []
+    REQUIRED_ARGS: List[str] = []
     OPTIONAL_ARGS = ["key_id", "period", "by_model"]
-    SYSTEM_PROMPT_NAME = None
+    #: This endpoint answers from the ledger; it has no prompt of its own.
+    SYSTEM_PROMPT_NAME: Any = None
 
     #: Fields of the ledger response that are summed, not copied.
     _SUMMARY_FIELDS = (
