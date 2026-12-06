@@ -189,6 +189,23 @@ configured with `"input": 0, "output": 0` is *priced*, at zero, rather than unpr
 
 ---
 
+## Tracing variables
+
+Request correlation (the `X-Request-ID` header, the `[request_id=…]` log stamp) is always on. These
+four only decide whether **spans** are recorded on top of it — see [TRACING.md](TRACING.md).
+
+| Variable                              | Default                        | Description                                                                                                                                                    |
+|---------------------------------------|--------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_TRACING`                  | `false`                        | Boot an OpenTelemetry `TracerProvider` at startup. Off by default: without it the request id, the log stamps and the `traceparent` continuation all work, and only the spans are missing. |
+| `LLM_ROUTER_TRACING_EXPORTER`         | `otlp`                         | Where the spans go: `otlp` (an OTLP/HTTP collector), `console` (stdout, for a first look) or `none` (a provider that records into nothing — use it when a distributor such as `opentelemetry-instrument` already set a provider up). |
+| `LLM_ROUTER_TRACING_OTLP_ENDPOINT`    | `http://localhost:4318/v1/traces` | OTLP/HTTP traces endpoint, used when `LLM_ROUTER_TRACING_EXPORTER=otlp`. A missing exporter package is not fatal: the warning says spans are recorded but not exported. |
+| `LLM_ROUTER_TRACING_SERVICE_NAME`     | `llm-router`                   | `service.name` reported with the spans, and therefore the name the trace appears under in the backend.                                                          |
+
+OpenTelemetry is **not** a dependency of the router: `opentelemetry-api` and `opentelemetry-sdk`
+are imported where they are used, and a missing SDK costs nothing but the spans.
+
+---
+
 ## Masking & Guardrail variables
 
 ### Payload masking

@@ -9,7 +9,7 @@ request wrote it last, and nothing else named a request at all.
 | Module | What lives there |
 |--------|------------------|
 | `llm_router_api/core/request_context.py` | the per-request context variables — the clock and the id |
-| `llm_router_api/core/tracing.py` | the HTTP side: header adoption, the response echo, the log filter |
+| `llm_router_api/core/tracing.py` | the HTTP side: header adoption, the response echo, the log filter, the trace and the spans |
 
 Installed by `FlaskEngine.prepare_flask_app()` — **first**, ahead of the auth and Prometheus hooks,
 so an auth failure is already stamped with the id that answers it.
@@ -74,7 +74,57 @@ formats — the attribute is still there, a formatter of your own just has to pr
 
 ---
 
-## 3. Notes
+## 3. The trace
+
+A W3C [`traceparent`](https://www.w3.org/TR/trace-context/#traceparent-header) is parsed off the
+incoming request and continued, so the router joins the trace of whoever called it instead of
+starting a second one:
+
+```http
+POST /v1/chat/completions
+X-Request-ID: my-own-handle-42
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+```
+
+`g.traceparent` then carries `(version, trace_id, parent_id, flags)`, and `trace_context()` turns the
+same headers into an OpenTelemetry `Context` that `start_span()` parents the span under. Both id
+fields are checked for *not all zeroes* the way the specification requires, so a malformed header
+from a broken proxy continues nothing rather than joining an invalid trace.
+
+Spans are recorded when a tracer is configured — either `LLM_ROUTER_TRACING` on (the router boots a
+`TracerProvider` at startup) or running under `opentelemetry-instrument`:
+
+```python
+from llm_router_api.core import tracing
+
+with tracing.start_span("llm-router.chat", {"llm.model": model}) as span:
+    ...                                  # span is None when nothing is configured
+```
+
+| Variable                           | Default                        | What it does                                                                   |
+|------------------------------------|--------------------------------|--------------------------------------------------------------------------------|
+| `LLM_ROUTER_TRACING`               | `false`                        | Boot a `TracerProvider` at startup.                                            |
+| `LLM_ROUTER_TRACING_EXPORTER`      | `otlp`                         | `otlp`, `console` (stdout) or `none` (record, do not export).                  |
+| `LLM_ROUTER_TRACING_OTLP_ENDPOINT` | `http://localhost:4318/v1/traces` | Where the OTLP/HTTP collector listens.                                      |
+| `LLM_ROUTER_TRACING_SERVICE_NAME`  | `llm-router`                   | `service.name`, i.e. the name the trace appears under in the backend.          |
+
+**OpenTelemetry is not a dependency.** `init_tracing()` imports the SDK where it uses it and returns
+`False` when it is absent; `start_span()` yields `None` and the body runs either way, so no caller
+checks whether tracing is on. A request that has to be debugged on a cluster without a collector is
+debugged by id in the logs, which is the point of sections 1 and 2.
+
+The other way to get spans is to let a distributor do the bootstrapping:
+
+```shell
+opentelemetry-instrument --traces_exporter otlp python -m llm_router_api.rest_api
+```
+
+With `LLM_ROUTER_TRACING_EXPORTER=none` the router installs a provider of its own but attaches no
+exporter to it, so a provider the distributor already set up is not fought over.
+
+---
+
+## 4. Notes
 
 * **The id does not survive a provider failover as a new request.** It is one request; the retries
   and the `fallback_model` hops are the same id, which is what makes the log readable. (Same rule as

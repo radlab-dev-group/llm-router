@@ -236,6 +236,32 @@ VERBOSE_MODE = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}VERBOSE")
 USE_PROMETHEUS = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}USE_PROMETHEUS")
 
 # =============================================================================
+# OpenTelemetry tracing.  Off by default and never a hard dependency: without
+# it the request id, the log stamps and the ``traceparent`` continuation still
+# work — only no spans are recorded.
+TRACING_ENABLED = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING")
+
+# Where the spans go: ``otlp`` (an OTLP/HTTP collector), ``console`` (stdout,
+# for a first look) or ``none`` (a provider that records into nothing, e.g.
+# when a distributor such as ``opentelemetry-instrument`` already set one up).
+TRACING_EXPORTER = (
+    os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING_EXPORTER", "otlp")
+    .strip()
+    .lower()
+)
+
+# OTLP/HTTP traces endpoint used when ``TRACING_EXPORTER`` is ``otlp``.
+TRACING_OTLP_ENDPOINT = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING_OTLP_ENDPOINT",
+    "http://localhost:4318/v1/traces",
+).strip()
+
+# ``service.name`` reported with the spans.
+TRACING_SERVICE_NAME = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING_SERVICE_NAME", "llm-router"
+).strip()
+
+# =============================================================================
 # Strategy for load balancing when a multi-provider model is available
 SERVER_BALANCE_STRATEGY = os.environ.get(
     f"{_DontChangeMe.MAIN_ENV_PREFIX}BALANCE_STRATEGY", BalanceStrategies.BALANCED
@@ -506,9 +532,7 @@ USAGE_BUDGET_RESERVE = os.environ.get(
 # the hold is settled against the real count when the answer arrives, so this
 # only decides how much of the budget a burst ties up in the meantime.
 BUDGET_RESERVE_TOKENS = int(
-    os.environ.get(
-        f"{_DontChangeMe.MAIN_ENV_PREFIX}BUDGET_RESERVE_TOKENS", "4096"
-    )
+    os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}BUDGET_RESERVE_TOKENS", "4096")
 )
 
 # =============================================================================

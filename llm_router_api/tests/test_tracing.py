@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 
 os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
@@ -318,3 +319,420 @@ class TestEngineWiring:
         client = app.test_client()
         echoed = client.get("/v1/models", headers={"X-Request-ID": "engine-1"})
         assert echoed.headers[tracing.REQUEST_ID_HEADER] == "engine-1"
+
+    def test_the_engine_boots_tracing_when_it_is_on(self, monkeypatch):
+        """
+        ``prepare_flask_app`` is where a provider would be installed.
+
+        ``LLM_ROUTER_TRACING`` is off by default, so the call is what matters
+        here, not whether a provider ends up installed.
+        """
+        from pathlib import Path
+
+        from llm_router_api.core.engine import FlaskEngine
+
+        calls = []
+        monkeypatch.setattr(
+            tracing,
+            "init_tracing",
+            lambda *args, **kwargs: calls.append(args) or False,
+        )
+        engine = FlaskEngine(
+            prompts_dir="resources/prompts",
+            models_config_path=str(
+                Path(__file__).resolve().parents[2]
+                / "resources"
+                / "configs"
+                / "models-config.json"
+            ),
+        )
+        engine.prepare_flask_app()
+        assert calls == [()]
+
+
+# -- The trace: traceparent, and OpenTelemetry -------------------------------
+
+VALID_TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+VALID_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+VALID_PARENT_ID = "00f067aa0ba902b7"
+
+
+def _global_provider():
+    """
+    Return the tracer provider installed process-wide, or ``None``.
+
+    ``get_tracer_provider()`` answers with a proxy when nothing is installed,
+    so the module global is read instead.
+    """
+    import opentelemetry.trace as otel_trace
+
+    return otel_trace.set_tracer_provider.__globals__["_TRACER_PROVIDER"]
+
+
+@pytest.fixture
+def _otel_provider_slot():
+    """
+    Hand each test its own slot for the global tracer provider.
+
+    ``set_tracer_provider`` is a one-shot: the second call in a process is
+    refused with a warning, so without re-arming it every ``init_tracing``
+    test after the first would keep the first one's provider.
+    """
+    import opentelemetry.trace as otel_trace
+
+    module = otel_trace.set_tracer_provider.__globals__
+    saved_provider = module["_TRACER_PROVIDER"]
+    saved_done = module["_TRACER_PROVIDER_SET_ONCE"]._done
+    module["_TRACER_PROVIDER"] = None
+    module["_TRACER_PROVIDER_SET_ONCE"]._done = False
+    yield
+    module["_TRACER_PROVIDER"] = saved_provider
+    module["_TRACER_PROVIDER_SET_ONCE"]._done = saved_done
+
+
+class TestParseTraceparent:
+    @pytest.mark.parametrize(
+        "value,trace_id,parent_id",
+        [
+            (VALID_TRACEPARENT, VALID_TRACE_ID, VALID_PARENT_ID),
+            (VALID_TRACEPARENT.upper(), VALID_TRACE_ID, VALID_PARENT_ID),
+            (f"  {VALID_TRACEPARENT}  ", VALID_TRACE_ID, VALID_PARENT_ID),
+            (
+                "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00",
+                VALID_TRACE_ID,
+                VALID_PARENT_ID,
+            ),
+            (
+                "00-00000000000000000000000000000001-00f067aa0ba902b7-01",
+                "0" * 31 + "1",
+                VALID_PARENT_ID,
+            ),
+        ],
+    )
+    def test_accepted(self, value, trace_id, parent_id):
+        version, parsed_trace, parsed_parent, flags = tracing.parse_traceparent(
+            value
+        )
+        assert (version, parsed_trace, parsed_parent, flags) == (
+            value.strip()[:2].lower(),
+            trace_id,
+            parent_id,
+            value.strip()[-2:].lower(),
+        )
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            "",
+            42,
+            ["00"],
+            VALID_TRACEPARENT[:-3],
+            "4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e47-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0z",
+            "00-" + "0" * 32 + "-00f067aa0ba902b7-01",
+            "00-4bf92f3577b34da6a3ce929d0e0e4736-" + "0" * 16 + "-01",
+            f"{VALID_TRACEPARENT} extra",
+            f"traceparent={VALID_TRACEPARENT}",
+        ],
+    )
+    def test_rejected(self, value):
+        assert tracing.parse_traceparent(value) is None
+
+    def test_a_lowercase_header_is_normalised(self):
+        assert tracing.parse_traceparent(VALID_TRACEPARENT.upper()) == (
+            "00",
+            VALID_TRACE_ID,
+            VALID_PARENT_ID,
+            "01",
+        )
+
+
+class TestTraceparentFromHeaders:
+    def test_dict(self):
+        headers = {tracing.TRACEPARENT_HEADER: VALID_TRACEPARENT}
+        assert tracing.traceparent_from_headers(headers) == (
+            "00",
+            VALID_TRACE_ID,
+            VALID_PARENT_ID,
+            "01",
+        )
+
+    def test_flask_headers(self):
+        app = _app()
+        with app.test_request_context(headers={"traceparent": VALID_TRACEPARENT}):
+            from flask import request
+
+            assert tracing.traceparent_from_headers(request.headers) == (
+                "00",
+                VALID_TRACE_ID,
+                VALID_PARENT_ID,
+                "01",
+            )
+
+    def test_absent(self):
+        assert tracing.traceparent_from_headers({"X-Request-ID": "abc"}) is None
+
+    def test_none_headers(self):
+        assert tracing.traceparent_from_headers(None) is None
+
+    def test_object_without_get(self):
+        assert tracing.traceparent_from_headers(object()) is None
+
+
+class TestTraceContext:
+    def test_no_headers(self):
+        assert tracing.trace_context(None) is None
+
+    def test_headers_without_a_traceparent(self):
+        assert tracing.trace_context({"X-Request-ID": "abc"}) is None
+
+    def test_object_without_get(self):
+        assert tracing.trace_context(object()) is None
+
+    def test_a_valid_header_yields_the_callers_span(self):
+        import opentelemetry.trace as otel_trace
+
+        context = tracing.trace_context(
+            {tracing.TRACEPARENT_HEADER: VALID_TRACEPARENT}
+        )
+        assert context is not None
+        span_context = otel_trace.get_current_span(context).get_span_context()
+        assert span_context.trace_id == int(VALID_TRACE_ID, 16)
+        assert span_context.span_id == int(VALID_PARENT_ID, 16)
+        assert span_context.is_remote
+
+
+class _FakeTracer:
+    """Records what was asked for, and whether the span was closed again."""
+
+    def __init__(self):
+        self.calls = []
+        self.span = object()
+        self.closed = False
+
+    def start_as_current_span(self, name, attributes=None, context=None):
+        from contextlib import contextmanager
+
+        self.calls.append((name, attributes, context))
+        tracer = self
+
+        @contextmanager
+        def _span():
+            try:
+                yield tracer.span
+            finally:
+                tracer.closed = True
+
+        return _span()
+
+
+class TestStartSpan:
+    def test_yields_the_span(self, monkeypatch):
+        tracer = _FakeTracer()
+        monkeypatch.setattr(tracing, "_tracer", lambda: tracer)
+        with tracing.start_span("llm-router.chat", {"model": "gpt-4o"}) as span:
+            assert span is tracer.span
+        assert tracer.calls == [("llm-router.chat", {"model": "gpt-4o"}, None)]
+        assert tracer.closed
+
+    def test_the_context_is_passed_on(self, monkeypatch):
+        tracer = _FakeTracer()
+        monkeypatch.setattr(tracing, "_tracer", lambda: tracer)
+        with tracing.start_span("chat", context="CTX") as span:
+            assert span is tracer.span
+        assert tracer.calls == [("chat", {}, "CTX")]
+
+    def test_no_tracer_yields_none(self, monkeypatch):
+        monkeypatch.setattr(tracing, "_tracer", lambda: None)
+        with tracing.start_span("chat") as span:
+            assert span is None
+
+    def test_an_exception_keeps_propagating(self, monkeypatch):
+        tracer = _FakeTracer()
+        monkeypatch.setattr(tracing, "_tracer", lambda: tracer)
+        with pytest.raises(ValueError):
+            with tracing.start_span("chat"):
+                raise ValueError("boom")
+        assert tracer.closed
+
+    def test_without_a_provider_the_span_is_invalid(self):
+        with tracing.start_span("chat") as span:
+            assert span is not None
+            assert span.get_span_context().is_valid is False
+
+
+class TestInitTracing:
+    def test_off_by_default(self, _otel_provider_slot):
+        """``init_tracing()`` with no arguments follows the environment."""
+        assert tracing.init_tracing() is False
+
+    def test_disabled_returns_false(self, _otel_provider_slot):
+        assert tracing.init_tracing(enabled=False) is False
+        assert _global_provider() is None
+
+    def test_enabled_without_an_exporter_installs_a_provider(
+        self, _otel_provider_slot
+    ):
+        assert (
+            tracing.init_tracing(enabled=True, exporter="none", service_name="svc")
+            is True
+        )
+        provider = _global_provider()
+        assert provider is not None
+        assert provider.resource.attributes["service.name"] == "svc"
+        with tracing.start_span("chat") as span:
+            assert span.get_span_context().is_valid is True
+
+    def test_the_service_name_comes_from_the_environment(
+        self, _otel_provider_slot, monkeypatch
+    ):
+        from llm_router_api.base import constants as constants_mod
+
+        monkeypatch.setattr(constants_mod, "TRACING_SERVICE_NAME", "from-env")
+        assert tracing.init_tracing(enabled=True, exporter="none") is True
+        provider = _global_provider()
+        assert provider.resource.attributes["service.name"] == "from-env"
+
+    def test_a_console_exporter(self, _otel_provider_slot):
+        assert (
+            tracing.init_tracing(
+                enabled=True, exporter="CONSOLE", service_name="console-svc"
+            )
+            is True
+        )
+        with tracing.start_span("chat", {"a": 1}) as span:
+            assert span.get_span_context().is_valid is True
+        # Flush now rather than at interpreter exit, once stdout is closed.
+        _global_provider().shutdown()
+
+    def test_the_otlp_exporter_is_optional(
+        self, _otel_provider_slot, monkeypatch, caplog
+    ):
+        """
+        The OTLP exporter ships in its own distribution.
+
+        Missing it must not cost the spans: the provider is installed and the
+        warning says why nothing is exported.
+        """
+        caplog.set_level(logging.INFO, logger="llm_router_api.core.tracing")
+        monkeypatch.setitem(sys.modules, "opentelemetry.exporter", None)
+        monkeypatch.setitem(
+            sys.modules,
+            "opentelemetry.exporter.otlp.proto.http.trace_exporter",
+            None,
+        )
+        assert (
+            tracing.init_tracing(
+                enabled=True,
+                exporter="otlp",
+                endpoint="http://collector:4318/v1/traces",
+            )
+            is True
+        )
+        assert _global_provider() is not None
+        assert any(
+            "otlp exporter unavailable" in record.message
+            for record in caplog.records
+        )
+
+    def test_an_unknown_exporter_records_without_exporting(
+        self, _otel_provider_slot, caplog
+    ):
+        caplog.set_level(logging.WARNING, logger="llm_router_api.core.tracing")
+        assert tracing.init_tracing(enabled=True, exporter="jaeger") is True
+        assert any(
+            "Unknown jaeger exporter" in record.message for record in caplog.records
+        )
+
+    def test_a_missing_sdk_is_not_an_error(
+        self, _otel_provider_slot, monkeypatch, caplog
+    ):
+        """
+        OpenTelemetry is not a dependency, so the SDK may be absent.
+
+        Then tracing is off in all but name: the request id, the log stamps and
+        the ``traceparent`` continuation still work, and the log says which.
+        """
+        caplog.set_level(logging.INFO, logger="llm_router_api.core.tracing")
+        monkeypatch.setitem(sys.modules, "opentelemetry.sdk.trace", None)
+        assert tracing.init_tracing(enabled=True) is False
+        assert any(
+            "opentelemetry-sdk is not" in record.message for record in caplog.records
+        )
+
+    def test_spans_are_recorded_and_exported(self, _otel_provider_slot, monkeypatch):
+        """
+        A provider that exports is the point of the whole thing.
+
+        The processor is swapped for an in-memory one so the assertion is on
+        the recorded span rather than on a collector somewhere.
+        """
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+            InMemorySpanExporter,
+        )
+
+        exporter = InMemorySpanExporter()
+        monkeypatch.setattr(
+            tracing,
+            "_span_processor",
+            lambda kind, endpoint: BatchSpanProcessor(exporter),
+        )
+        assert tracing.init_tracing(enabled=True, exporter="otlp") is True
+        with tracing.start_span("llm-router.chat", {"llm.model": "gpt-4o"}) as span:
+            assert span.get_span_context().is_valid is True
+        provider = _global_provider()
+        provider.shutdown()
+
+        finished = exporter.get_finished_spans()
+        assert [item.name for item in finished] == ["llm-router.chat"]
+        assert finished[0].attributes["llm.model"] == "gpt-4o"
+        assert provider.resource.attributes["service.name"] == "llm-router"
+
+
+class TestTraceparentInFlask:
+    """The parsed ``traceparent`` lands on ``flask.g`` for the endpoints."""
+
+    @staticmethod
+    def _trace_app():
+        app = _app()
+
+        @app.route("/trace")
+        def trace_route():
+            traceparent = getattr(g, "traceparent", None)
+            return {"traceparent": list(traceparent) if traceparent else None}
+
+        return app
+
+    def test_a_valid_header_is_stashed_on_g(self):
+        client = self._trace_app().test_client()
+        response = client.get("/trace", headers={"traceparent": VALID_TRACEPARENT})
+        assert response.get_json()["traceparent"] == [
+            "00",
+            VALID_TRACE_ID,
+            VALID_PARENT_ID,
+            "01",
+        ]
+
+    def test_the_id_survives_alongside_it(self):
+        client = self._trace_app().test_client()
+        response = client.get(
+            "/trace",
+            headers={"traceparent": VALID_TRACEPARENT, "X-Request-ID": "both"},
+        )
+        assert response.headers[tracing.REQUEST_ID_HEADER] == "both"
+        assert response.get_json()["traceparent"][1] == VALID_TRACE_ID
+
+    def test_absent(self):
+        client = self._trace_app().test_client()
+        response = client.get("/trace")
+        assert response.get_json()["traceparent"] is None
+
+    def test_a_malformed_header_is_ignored(self):
+        client = self._trace_app().test_client()
+        response = client.get("/trace", headers={"traceparent": "nonsense"})
+        assert response.get_json()["traceparent"] is None

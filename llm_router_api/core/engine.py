@@ -216,6 +216,14 @@ class FlaskEngine:
 
         install_request_context(flask_app)
 
+        # -- TRACING (optional) ---------------------------------------------
+        # Spans only.  LLM_ROUTER_TRACING is off by default, the SDK is not a
+        # dependency, and a missing one costs nothing but the spans — so this
+        # is allowed to fail quietly.
+        from llm_router_api.core.tracing import init_tracing
+
+        init_tracing()
+
         # -- AUTH ENABLED CHECK -------------------------------------------
         self._auth_enabled = LLM_ROUTER_AUTH_ENABLED
 
