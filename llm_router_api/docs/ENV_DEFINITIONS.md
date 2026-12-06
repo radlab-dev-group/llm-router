@@ -196,8 +196,13 @@ in Redis that answers "what has this key spent this month" — the numbers
 
 The ledger lives in the **auth Redis** (`LLM_ROUTER_AUTH_REDIS_*`), the same store the key cache
 and the rate limiter use, and it degrades to process memory when no auth Redis is configured —
-which is why `llm-router usage show` needs `--redis-host` and `/api/usage` reports
-`"backend": "memory"` on a single-worker server.
+which is why `/api/usage` reports `"backend": "memory"` on a single-worker server. `llm-router
+usage show` reads that Redis and therefore *fails* rather than printing zeros when it cannot read
+one — `No Redis host for the usage ledger`, or `Cannot read the usage ledger at <host>:<port>/<db>`
+when one is configured but does not answer — because a table of zeros built from a ledger nobody
+reached is indistinguishable from a month with no traffic. A worker's memory is not a file, so the
+counters of a router that runs without a Redis are read through the endpoint instead:
+`usage show --url http://host:port`.
 
 Prices come from the `pricing` block of the provider in `models-config.json` (USD per 1M
 tokens; a model‑level block is inherited by the providers that lack one), so a self-hosted provider

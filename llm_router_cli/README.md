@@ -236,6 +236,7 @@ llm-router usage show                      # this month, every key
 llm-router usage show --key-id key-abc     # one key
 llm-router usage show --period 2026-11     # a month that already closed
 llm-router usage show --by-model --json    # machine-readable
+llm-router usage show --url localhost:8080 # through a running server
 ```
 
 ```
@@ -253,7 +254,7 @@ Per model:
 model           requests  tokens     cost
 --------------  --------  ------  -------
 claude-4-opus          1     350  $8.2500
-google_gemma-3         2     120  $0.2500
+google/gemma-3         2     120  $0.2500
 ```
 
 ### `show` — flags
@@ -264,6 +265,8 @@ google_gemma-3         2     120  $0.2500
 | `--period YYYY-MM`   | Month to report (default: the current month, UTC)                     |
 | `--by-model`         | Also list the per-model roll-up rows (fleet-wide, not per key)        |
 | `--json`             | Print the raw snapshot instead of the table                           |
+| `--url URL`          | Read `GET /api/usage` of a running server instead of Redis            |
+| `--api-key KEY`      | Bearer token for `--url` (only needed once auth is on)                |
 | `--redis-host/-port/-db/-password/-protocol` | Connection of the ledger; each falls back to the matching `LLM_ROUTER_AUTH_REDIS_*` variable |
 
 Costs come from the `pricing` block of the provider that answered in `models-config.json` (USD per
@@ -272,8 +275,26 @@ configured as `"input": 0, "output": 0` reports `$0.0000`, while a provider with
 has no cost to report. See
 [MODELS_CONFIG.md](../llm_router_api/docs/MODELS_CONFIG.md).
 
-Without a Redis host the command fails with `No Redis host for the usage ledger` rather than
-printing zeros: the in-memory ledger of a running server is not visible from here.
+A Redis that is not configured fails with `No Redis host for the usage ledger`; one that is
+configured but does not answer fails with `Cannot read the usage ledger at <host>:<port>/<db>: …`.
+Neither prints zeros, because a ledger nobody could read is not an empty ledger — and a table of
+zeros built from it is indistinguishable from a month with no traffic.
+
+### Reading a router that has no Redis
+
+The ledger of a worker is that worker's memory: no Redis holds a copy and no file does either. A
+deployment that runs without one keeps its counters behind `GET /api/usage`, and that is what
+`--url` reads:
+
+```bash
+llm-router usage show --url localhost:8080 --by-model
+llm-router usage show --url https://router.internal --api-key sk-…
+```
+
+`--url` asks for the same period, the same key and the same roll-up, prints the same table, and adds
+the calling key's **budget block** — which only the endpoint knows, since the limit lives in the
+key's policy and not in the ledger. The connection goes through `LLM_ROUTER_EP_PREFIX` (the route
+the endpoint is mounted on), so a prefix that is not `/api` is picked up from the environment too.
 
 ---
 

@@ -112,7 +112,15 @@ def test_help_lists_show(capsys):
 def test_show_help(capsys):
     assert UsageCommand.run(["show", "--help"]) == 0
     out = capsys.readouterr().out
-    for flag in ("--key-id", "--period", "--by-model", "--json", "--redis-host"):
+    for flag in (
+        "--key-id",
+        "--period",
+        "--by-model",
+        "--json",
+        "--url",
+        "--api-key",
+        "--redis-host",
+    ):
         assert flag in out
 
 
@@ -183,6 +191,20 @@ def test_by_model_hint_when_rows_are_absent(capsys, monkeypatch):
     assert "--by-model" in out
 
 
+def test_a_memory_report_says_where_the_numbers_are(capsys, monkeypatch):
+    """Nothing was read, and the note has to say so before the zeros are read."""
+    _inject(monkeypatch, TokenUsageLedger(redis_client=None))
+    UsageCommand.run(["show"])
+    out = capsys.readouterr().out
+    assert "memory backend" in out
+    assert "/api/usage" in out
+
+
+def test_a_readable_ledger_carries_no_note(capsys, ledger):
+    UsageCommand.run(["show"])
+    assert "memory backend" not in capsys.readouterr().out
+
+
 def test_thousands_separators(capsys, monkeypatch):
     big = FakeLedger()
     payload = big.snapshot()
@@ -246,6 +268,60 @@ def test_a_refused_connection_fails(capsys, monkeypatch):
     assert "Cannot read the usage ledger" in capsys.readouterr().err
 
 
+class _Refusing:
+    """A Redis client that answers nothing at all."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+
+    def ping(self) -> Any:
+        raise ConnectionError("redis is down")
+
+
+class _Answering:
+    """A Redis client that answers the ping, recording that it was asked."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        self.kwargs = kwargs
+        self.pinged = False
+
+    def ping(self) -> bool:
+        self.pinged = True
+        return True
+
+
+def test_an_unreadable_redis_is_a_failure_not_zeros(
+    capsys, clear_redis_env, monkeypatch
+):
+    """A ledger nobody could read is not an empty ledger."""
+    monkeypatch.setenv(REDIS_HOST_ENV, "redis.internal")
+    monkeypatch.setattr("redis.Redis", _Refusing)
+    assert UsageCommand.run(["show"]) == 1
+    assert "Cannot read the usage ledger at redis.internal:6379/0" in (
+        capsys.readouterr().err
+    )
+
+
+def test_the_failure_names_the_redis_that_was_read(
+    capsys, clear_redis_env, monkeypatch
+):
+    monkeypatch.setenv(REDIS_HOST_ENV, "redis.internal")
+    monkeypatch.setattr("redis.Redis", _Refusing)
+    UsageCommand.run(["show", "--redis-port", "6380", "--redis-db", "4"])
+    assert "redis.internal:6380/4" in capsys.readouterr().err
+
+
+def test_the_ledger_is_probed_before_it_is_read(
+    capsys, clear_redis_env, monkeypatch
+):
+    monkeypatch.setenv(REDIS_HOST_ENV, "redis.internal")
+    client = _Answering(host="redis.internal")
+    monkeypatch.setattr("redis.Redis", lambda **kwargs: client)
+    assert UsageCommand.run(["show", "--json"]) == 0
+    assert client.pinged is True
+    assert json.loads(capsys.readouterr().out)["requests"] == 0
+
+
 def test_a_real_ledger_reports_zeros_when_empty(capsys, monkeypatch):
     """No Redis at all is a hard error, but an empty bucket is not."""
     _inject(monkeypatch, TokenUsageLedger(redis_client=None))
@@ -254,6 +330,184 @@ def test_a_real_ledger_reports_zeros_when_empty(capsys, monkeypatch):
     assert payload["requests"] == 0
     assert payload["cost_usd"] == 0.0
     assert payload["backend"] == "memory"
+
+
+# ---- through a running server ----------------------------------------------
+
+
+class _FakeResponse:
+    """What ``requests`` handed back, or the exception it raised."""
+
+    def __init__(
+        self,
+        status_code: int = 200,
+        payload: Any = None,
+        text: str = "",
+        bad_json: bool = False,
+    ) -> None:
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+        self._bad_json = bad_json
+
+    def json(self) -> Any:
+        if self._bad_json:
+            raise ValueError("no JSON here")
+        return self._payload
+
+
+def _serve(
+    monkeypatch: Any,
+    response: Any = None,
+    error: Optional[Exception] = None,
+    capture: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Replace ``requests.get`` with a call that records what it was asked."""
+
+    def fake_get(url: str, **kwargs: Any) -> Any:
+        if capture is not None:
+            capture.update({"url": url, **kwargs})
+        if error is not None:
+            raise error
+        return response
+
+    monkeypatch.setattr("requests.get", fake_get)
+
+
+def _report(**overrides: Any) -> Dict[str, Any]:
+    body: Dict[str, Any] = {
+        "period": PERIOD,
+        "key_id": "*",
+        "requests": 3,
+        "input_tokens": 400,
+        "output_tokens": 70,
+        "total_tokens": 470,
+        "cost_usd": 8.5,
+        "backend": "redis",
+    }
+    body.update(overrides)
+    return {"status": True, "body": body}
+
+
+def test_the_url_is_read_and_rendered(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    assert UsageCommand.run(["show", "--url", "localhost:8080"]) == 0
+    assert capture["url"] == "http://localhost:8080/api/usage"
+    assert capture["timeout"] == 10
+    out = capsys.readouterr().out
+    assert "470" in out
+    assert "$8.5000" in out
+
+
+def test_a_scheme_is_added_and_a_trailing_slash_removed(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    UsageCommand.run(["show", "--url", "https://router.internal:8443/"])
+    assert capture["url"] == "https://router.internal:8443/api/usage"
+
+
+def test_the_query_carries_what_was_asked_for(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    UsageCommand.run(
+        ["show", "--url", "x", "--key-id", "k1", "--period", "2026-11", "--by-model"]
+    )
+    assert capture["params"] == {
+        "key_id": "k1",
+        "period": "2026-11",
+        "by_model": "true",
+    }
+
+
+def test_by_model_is_asked_off_by_default(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    UsageCommand.run(["show", "--url", "x"])
+    assert capture["params"] == {"by_model": "false"}
+
+
+def test_the_api_key_travels_as_a_bearer(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    UsageCommand.run(["show", "--url", "x", "--api-key", "sk-1"])
+    assert capture["headers"] == {"Authorization": "Bearer sk-1"}
+
+
+def test_without_a_key_no_header_is_sent(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    UsageCommand.run(["show", "--url", "x"])
+    assert capture["headers"] == {}
+
+
+def test_a_server_report_carries_no_memory_note(capsys, monkeypatch):
+    _serve(monkeypatch, response=_FakeResponse(payload=_report(backend="memory")))
+    UsageCommand.run(["show", "--url", "x"])
+    assert "memory backend" not in capsys.readouterr().out
+
+
+def test_the_budget_block_is_rendered(capsys, monkeypatch):
+    _serve(
+        monkeypatch,
+        response=_FakeResponse(
+            payload=_report(
+                budget={
+                    "monthly_tokens": 1000,
+                    "used": 470,
+                    "remaining": 530,
+                    "exceeded": False,
+                }
+            )
+        ),
+    )
+    UsageCommand.run(["show", "--url", "x"])
+    out = capsys.readouterr().out
+    assert "Budget of this key:" in out
+    assert "530" in out
+
+
+def test_a_report_without_a_budget_prints_no_block(capsys, ledger):
+    UsageCommand.run(["show"])
+    assert "Budget of this key:" not in capsys.readouterr().out
+
+
+def test_a_refused_server_fails_with_its_url(capsys, monkeypatch):
+    _serve(monkeypatch, error=ConnectionError("refused"))
+    assert UsageCommand.run(["show", "--url", "localhost:9999"]) == 1
+    assert "http://localhost:9999/api/usage" in capsys.readouterr().err
+
+
+def test_an_error_status_fails(capsys, monkeypatch):
+    _serve(monkeypatch, response=_FakeResponse(status_code=500, text="boom"))
+    assert UsageCommand.run(["show", "--url", "x"]) == 1
+    assert "HTTP 500" in capsys.readouterr().err
+
+
+def test_an_html_error_page_is_not_quoted(capsys, monkeypatch):
+    _serve(monkeypatch, response=_FakeResponse(status_code=404, text="<html>404"))
+    UsageCommand.run(["show", "--url", "x"])
+    err = capsys.readouterr().err
+    assert "HTTP 404" in err
+    assert "<html>" not in err
+
+
+def test_a_body_that_is_not_a_report_fails(capsys, monkeypatch):
+    _serve(monkeypatch, response=_FakeResponse(payload={"status": False}))
+    assert UsageCommand.run(["show", "--url", "x"]) == 1
+    assert "without a report" in capsys.readouterr().err
+
+
+def test_a_server_that_answers_no_json_fails(capsys, monkeypatch):
+    _serve(monkeypatch, response=_FakeResponse(bad_json=True))
+    assert UsageCommand.run(["show", "--url", "x"]) == 1
+    assert "did not answer with JSON" in capsys.readouterr().err
+
+
+def test_the_url_path_is_machine_readable(capsys, monkeypatch):
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()))
+    UsageCommand.run(["show", "--url", "x", "--json"])
+    assert json.loads(capsys.readouterr().out)["total_tokens"] == 470
 
 
 # ---- redis connection wiring ----------------------------------------------
@@ -296,6 +550,9 @@ def test_an_empty_password_becomes_none(capsys, clear_redis_env, monkeypatch):
     class Recorder:
         def __init__(self, **kwargs):
             recorded.update(kwargs)
+
+        def ping(self):
+            return True
 
     monkeypatch.setattr("redis.Redis", Recorder)
     ledger = UsageCommand._make_ledger(_args())
