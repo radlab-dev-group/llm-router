@@ -32,6 +32,10 @@ from llm_router_api.core.lb.provider_strategy_facade import (  # noqa: E402
 from llm_router_api.core.lb.strategies.balanced import (
     LoadBalancedStrategy,
 )  # noqa: E402
+from llm_router_api.core.lb.strategies.cost_aware import (
+    CheapestStrategy,
+    CostWeightedStrategy,
+)
 from llm_router_api.core.lb.strategies.first_available import (  # noqa: E402
     FirstAvailableStrategy,
 )
@@ -63,7 +67,7 @@ def _facade(tmp_path, **kwargs) -> ProviderStrategyFacade:
 
 
 class TestStrategiesRegistry:
-    def test_all_six_strategies_registered(self):
+    def test_all_strategies_registered(self):
         assert STRATEGIES[BalanceStrategies.BALANCED] is LoadBalancedStrategy
         assert STRATEGIES[BalanceStrategies.WEIGHTED] is WeightedStrategy
         assert (
@@ -79,6 +83,10 @@ class TestStrategiesRegistry:
         assert (
             STRATEGIES[BalanceStrategies.FIRST_AVAILABLE_NWORKERS]
             is FirstAvailableOptimNWorkersStrategy
+        )
+        assert STRATEGIES[BalanceStrategies.CHEAPEST] is CheapestStrategy
+        assert (
+            STRATEGIES[BalanceStrategies.COST_WEIGHTED] is CostWeightedStrategy
         )
 
 
@@ -111,6 +119,14 @@ class TestInitResolution:
     def test_name_balanced(self, tmp_path):
         facade = _facade(tmp_path, strategy_name="balanced")
         assert isinstance(facade.strategy, LoadBalancedStrategy)
+
+    def test_name_cheapest(self, tmp_path):
+        facade = _facade(tmp_path, strategy_name="cheapest")
+        assert isinstance(facade.strategy, CheapestStrategy)
+
+    def test_name_cost_weighted(self, tmp_path):
+        facade = _facade(tmp_path, strategy_name="cost_weighted")
+        assert isinstance(facade.strategy, CostWeightedStrategy)
 
     def test_no_name_defaults_to_balanced(self, tmp_path):
         facade = _facade(tmp_path)

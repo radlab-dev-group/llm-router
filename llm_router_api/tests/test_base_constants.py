@@ -67,6 +67,8 @@ class TestBalanceStrategies:
             BalanceStrategies.FIRST_AVAILABLE,
             BalanceStrategies.FIRST_AVAILABLE_OPTIM,
             BalanceStrategies.FIRST_AVAILABLE_NWORKERS,
+            BalanceStrategies.CHEAPEST,
+            BalanceStrategies.COST_WEIGHTED,
         ]
 
     def test_no_duplicate_strategy_identifiers(self):

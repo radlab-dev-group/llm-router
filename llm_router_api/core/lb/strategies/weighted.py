@@ -131,7 +131,11 @@ class WeightedStrategy(ChooseProviderStrategyI):
             return 1.0
         return w
 
-    def _normalized_weights(self, providers: List[Dict]) -> List[float]:
+    def _normalized_weights(
+        self,
+        providers: List[Dict],
+        options: Optional[Dict[str, Any]] = None,
+    ) -> List[float]:
         """
         Compute a list of normalized weights for the supplied providers.
 
@@ -146,6 +150,10 @@ class WeightedStrategy(ChooseProviderStrategyI):
         ----------
         providers : List[Dict]
             A list of provider configuration dictionaries.
+        options : Optional[Dict[str, Any]], default None
+            Request options.  Unused here — it is part of the signature so a
+            subclass that weighs providers by something the request determines
+            (see ``cost_aware.CostWeightedStrategy``) can read it from there.
 
         Returns
         -------
@@ -211,7 +219,7 @@ class WeightedStrategy(ChooseProviderStrategyI):
         if not providers:
             raise ValueError(f"No providers configured for model '{model_name}'")
 
-        probs = self._normalized_weights(providers)
+        probs = self._normalized_weights(providers, options)
 
         # Build the cumulative distribution function.
         cdf = []
@@ -351,7 +359,11 @@ class DynamicWeightedStrategy(WeightedStrategy):
         """
         self._dynamic_weights[provider_key] = self._clamp_weight(weight)
 
-    def _normalized_weights(self, providers: List[Dict]) -> List[float]:
+    def _normalized_weights(
+        self,
+        providers: List[Dict],
+        options: Optional[Dict[str, Any]] = None,
+    ) -> List[float]:
         """
         Compute normalized weights using dynamic weights when available.
 
@@ -366,6 +378,9 @@ class DynamicWeightedStrategy(WeightedStrategy):
         ----------
         providers : List[Dict]
             List of provider configuration dictionaries.
+        options : Optional[Dict[str, Any]], default None
+            Request options; unused here — the dynamic weights are set at
+            runtime, not per request.
 
         Returns
         -------

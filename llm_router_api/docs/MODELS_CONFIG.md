@@ -131,6 +131,10 @@ Notes worth knowing:
 * **One direction is enough.** An embedding model has no completion tokens, so
   `"pricing": { "input": 0.02 }` is complete — the missing direction contributes
   nothing rather than being an error.
+* **The price also routes.** The `cheapest` and `cost_weighted` load-balancing
+  strategies pick a provider from exactly this block, and a provider with no price
+  is weighted as the dearest one of its model — so declaring it is what gets a
+  provider chosen. See [LB_STRATEGIES.md](LB_STRATEGIES.md).
 * **A price list is not validated against the provider.** A typo in the config is
   a wrong invoice, so copy the numbers from the provider's price page and put them
   next to the provider they were published for.

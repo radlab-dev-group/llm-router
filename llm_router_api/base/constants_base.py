@@ -34,6 +34,8 @@ class BalanceStrategies:
     FIRST_AVAILABLE = "first_available"
     FIRST_AVAILABLE_OPTIM = "first_available_optim"
     FIRST_AVAILABLE_NWORKERS = "first_available_optim_nworkers"
+    CHEAPEST = "cheapest"
+    COST_WEIGHTED = "cost_weighted"
 
 
 # List of all valid balance‑strategy identifiers.
@@ -46,6 +48,8 @@ POSSIBLE_BALANCE_STRATEGIES = [
     BalanceStrategies.FIRST_AVAILABLE,
     BalanceStrategies.FIRST_AVAILABLE_OPTIM,
     BalanceStrategies.FIRST_AVAILABLE_NWORKERS,
+    BalanceStrategies.CHEAPEST,
+    BalanceStrategies.COST_WEIGHTED,
 ]
 
 #
