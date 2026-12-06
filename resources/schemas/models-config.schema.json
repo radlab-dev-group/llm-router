@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://radlab-dev-group.github.io/llm-router/schemas/models-config.schema.json",
+  "title": "llm-router models configuration",
+  "description": "The shape of models-config.json: model groups, the providers of each model, and the active_models index that decides which of them the router loads. The structural half of the check; the rules a JSON Schema cannot express (a registered api_type, a model that active_models names but its group does not define, an api_host a dialled provider does not have) live in llm_router_api/core/config_schema.py.",
+  "type": "object",
+  "required": ["active_models"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "A pointer to this schema, so an editor checks the file while it is edited. Ignored by the router."
+    },
+    "active_models": {
+      "type": "object",
+      "description": "Model group → the model names of that group the router loads. A group that is absent here is read but never served.",
+      "additionalProperties": {
+        "$ref": "#/$defs/model_name_list"
+      }
+    }
+  },
+  "additionalProperties": {
+    "$ref": "#/$defs/model_group"
+  },
+  "$defs": {
+    "model_name_list": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "model_group": {
+      "type": "object",
+      "description": "One group of models, e.g. \"openai_models\" or \"mock_models\": model name → model definition. The name of the group is free; the key of active_models must match it. An empty group is a placeholder — the same way an empty list in active_models is — kept for the models that will go into it.",
+      "additionalProperties": {
+        "$ref": "#/$defs/model"
+      }
+    },
+    "model": {
+      "type": "object",
+      "description": "One model: the providers that serve it, and optionally a fallback when all of them refuse.",
+      "required": ["providers"],
+      "properties": {
+        "providers": {
+          "type": "array",
+          "description": "The providers this model is served by. At least one, unless every one of them is refused at request time.",
+          "items": {
+            "$ref": "#/$defs/provider"
+          }
+        },
+        "providers_sleep": {
+          "type": "array",
+          "description": "Providers parked out of the active pool (kept warm, not selected).",
+          "items": {
+            "$ref": "#/$defs/provider"
+          }
+        },
+        "fallback_model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Model tried once every provider of this one has refused. Null, absent or blank all mean none. Must name another active model; the chain must not close a cycle."
+        },
+        "pricing": {
+          "$ref": "#/$defs/pricing",
+          "description": "Model-level price list, inherited by the providers that declare none of their own."
+        },
+        "description": {
+          "type": "string",
+          "description": "Free text; documentation only."
+        }
+      },
+      "additionalProperties": true
+    },
+    "provider": {
+      "type": "object",
+      "description": "One provider instance of a model. id, api_host and api_type are what the router cannot do without.",
+      "required": ["id", "api_host", "api_type"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique across every provider of every active model — the health monitor, the ledger and the load balancer all key on it."
+        },
+        "api_host": {
+          "type": ["string", "null"],
+          "description": "Base URL of the provider. Null for a provider that never dials a host (a builtin or mock one); the rules that say when is allowed live in config_schema.py."
+        },
+        "api_token": {
+          "type": "string",
+          "description": "Credential sent to the provider. Empty when the provider needs none."
+        },
+        "api_type": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Which api type describes the backend (openai, vllm, ollama, anthropic, vertex_ai, bedrock, azure_openai, lmstudio, llama.cpp, builtin, mock). Whether it is a *known* one is checked against the dispatcher's registry, which is the only list that cannot go stale."
+        },
+        "input_size": {
+          "$ref": "#/$defs/count",
+          "description": "Context length the provider accepts. A numeric string is accepted because the loader converts it."
+        },
+        "model_path": {
+          "type": "string",
+          "description": "Model name on the provider side; the logical model name when empty."
+        },
+        "weight": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Relative weight of the random/weighted strategies. Default 1.0."
+        },
+        "nworkers": {
+          "$ref": "#/$defs/count",
+          "description": "Concurrent requests the provider takes. Only the first_available_optim_nworkers strategy reads it."
+        },
+        "keep_alive": {
+          "type": ["string", "null"],
+          "description": "Keep-alive duration, e.g. \"35m\". Null or absent means the provider is not kept warm."
+        },
+        "tool_calling": {
+          "type": "boolean",
+          "description": "Whether the provider supports function calling."
+        },
+        "is_embedding": {
+          "type": "boolean",
+          "description": "Whether the model is an embedding model, which decides the endpoints used."
+        },
+        "provider_options": {
+          "type": "object",
+          "description": "Options consumed only by the request adapter of the matching api_type (Vertex AI project/region, Bedrock credentials, Azure api_version, the mock answer, …). Never sent downstream, hidden from /models.",
+          "properties": {
+            "mock": {
+              "$ref": "#/$defs/mock_options"
+            }
+          },
+          "additionalProperties": true
+        },
+        "pricing": {
+          "$ref": "#/$defs/pricing"
+        }
+      },
+      "additionalProperties": true
+    },
+    "pricing": {
+      "type": "object",
+      "description": "Price list in USD per 1M tokens. Absent, or a non-numeric value, means the provider is not priced: tokens are still counted and the cost stays zero. 0 is a price, not an absence.",
+      "properties": {
+        "input": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Price of one input token batch, per 1M tokens. May be absent for an output-only price."
+        },
+        "output": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Price of one output token batch, per 1M tokens. May be absent for an input-only price (embedding models)."
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Currency of both prices. Default USD."
+        }
+      },
+      "additionalProperties": true
+    },
+    "mock_options": {
+      "type": "object",
+      "description": "What a provider of api_type mock answers with. Every key is optional; a provider with no block at all still answers.",
+      "properties": {
+        "reply": {
+          "type": "string",
+          "description": "The answer. Without it the last user message is echoed back."
+        },
+        "prompt_tokens": {
+          "$ref": "#/$defs/count",
+          "description": "Declared input count; estimated from the request when absent."
+        },
+        "completion_tokens": {
+          "$ref": "#/$defs/count",
+          "description": "Declared output count; estimated from the answer when absent."
+        },
+        "chunks": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many deltas a streamed answer is cut into. Default 4."
+        },
+        "latency_ms": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Think time in milliseconds, spread over the frames and capped at 60000."
+        },
+        "dimensions": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Length of an embedding vector. Default 16."
+        }
+      },
+      "additionalProperties": true
+    },
+    "count": {
+      "description": "A non-negative integer, or a numeric string — the loader converts either.",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      ]
+    }
+  }
+}

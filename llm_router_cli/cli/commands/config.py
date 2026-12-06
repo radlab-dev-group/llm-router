@@ -34,6 +34,17 @@ class ConfigCommand(BaseCommand):
         "Scan one or more hosts for local LLM servers and generate config"
     )
     MERGE_HELP = "Merge multiple models-config.json files into one output file"
+    VALIDATE_HELP = (
+        "Check models-config.json against its schema, without starting a server"
+    )
+
+    #: Exit code of ``validate`` when a file could not be checked at all.
+    VALIDATE_UNCHECKED = 2
+
+    #: Root key of a config that names the JSON Schema an editor should check
+    #: it against.  Carried over from the first file that declares one, so a
+    #: merged config is still checked while it is edited.
+    SCHEMA_POINTER_KEY = "$schema"
 
     # ---- Provider registry (class-level constant) -------------------------
 
@@ -153,6 +164,24 @@ class ConfigCommand(BaseCommand):
         )
         cls.add_verbose(p)
 
+    @classmethod
+    def _add_validate_args(cls, p: argparse.ArgumentParser) -> None:
+        """
+        Add the arguments for the ``validate`` subcommand.
+        """
+        p.add_argument(
+            "configs",
+            nargs="+",
+            help="Config files to check (at least one required).",
+        )
+        p.add_argument(
+            "--schema",
+            default=None,
+            help="JSON Schema to check the structure against "
+            "(default: LLM_ROUTER_MODELS_CONFIG_SCHEMA).",
+        )
+        cls.add_verbose(p)
+
     # ---- Host parsing / utilities ------------------------------------------
 
     @staticmethod
@@ -202,6 +231,9 @@ class ConfigCommand(BaseCommand):
         merge_p = subparsers.add_parser("merge", help=cls.MERGE_HELP)
         cls._add_merge_args(merge_p)
 
+        validate_p = subparsers.add_parser("validate", help=cls.VALIDATE_HELP)
+        cls._add_validate_args(validate_p)
+
     # ---- Dispatch ----------------------------------------------------------
 
     @classmethod
@@ -211,6 +243,7 @@ class ConfigCommand(BaseCommand):
         handlers: Dict[str, Callable[[argparse.Namespace], int]] = {
             "merge": cls._do_merge,
             "discover": cls._do_discover,
+            "validate": cls._do_validate,
         }
         handler = handlers.get(action) if isinstance(action, str) else None
         if handler is None:
@@ -733,6 +766,8 @@ class ConfigCommand(BaseCommand):
             for key, val in cfg.items():
                 if key == "active_models":
                     ConfigCommand._merge_active_models(val, active)
+                elif key == cls.SCHEMA_POINTER_KEY and isinstance(val, str):
+                    merged.setdefault(key, val)
                 elif isinstance(val, dict):
                     merged = ConfigCommand._deep_merge(merged, {key: val})
 
@@ -769,3 +804,63 @@ class ConfigCommand(BaseCommand):
         return ConfigCommand._write_output(
             merged, getattr(args, "output_config_file", None), "Merged config"
         )
+
+    # ---- Validate ----------------------------------------------------------
+
+    @classmethod
+    def _do_validate(cls, args: argparse.Namespace) -> int:
+        """
+        Check models config files against their schema.
+
+        The check the server runs when it loads a config, without starting
+        one: a CI job or an operator before a deploy.  Three exit codes —
+        ``0`` when every file is fine, ``1`` when at least one has a problem,
+        ``2`` when nothing could be checked (no schema, or no ``jsonschema``).
+        """
+        from llm_router_api.core import config_schema
+
+        configs_arg: List[str] = getattr(args, "configs", [])
+        schema_path = getattr(args, "schema", None) or config_schema.schema_path()
+        schema = config_schema.load_schema(schema_path) if schema_path else None
+
+        if schema is None:
+            print(
+                f"Warning: no schema to check the structure against "
+                f"({schema_path or 'LLM_ROUTER_MODELS_CONFIG_SCHEMA is off'}); "
+                "only the rules that need no schema are applied",
+                file=sys.stderr,
+            )
+
+        broken: List[str] = []
+        checked = 0
+        for cfg_path in configs_arg:
+            try:
+                with open(cfg_path, "rt", encoding="utf-8") as handle:
+                    config = json.load(handle)
+            except FileNotFoundError:
+                print(f"{cfg_path}: the file does not exist", file=sys.stderr)
+                broken.append(cfg_path)
+                continue
+            except OSError as exc:
+                print(f"{cfg_path}: {exc}", file=sys.stderr)
+                broken.append(cfg_path)
+                continue
+            except ValueError as exc:
+                print(f"{cfg_path}: invalid JSON ({exc})", file=sys.stderr)
+                broken.append(cfg_path)
+                continue
+
+            problems = config_schema.validate_models_config(config, schema)
+            if problems:
+                broken.append(cfg_path)
+                print(f"{cfg_path}: {len(problems)} problem(s)")
+                for problem in problems:
+                    print(f"  - {problem}")
+            else:
+                checked += 1
+                print(f"{cfg_path}: ok")
+
+        log.debug("Validate: %d file(s) ok, %d with problems", checked, len(broken))
+        if broken:
+            return 1
+        return 0 if schema is not None else cls.VALIDATE_UNCHECKED

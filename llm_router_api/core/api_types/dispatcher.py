@@ -351,6 +351,18 @@ class ApiTypesDispatcher:
         return impl.sign_request(provider, method, url, headers, body)
 
     @classmethod
+    def known_api_types(cls) -> List[str]:
+        """
+        Return every ``api_type`` the registry resolves.
+
+        Sorted, and lower‑cased like the lookups that resolve them.  This is
+        the list that cannot go stale next to a config file: it is what
+        :meth:`_get_impl` answers from, so an identifier in it is one a request
+        can actually be served by.
+        """
+        return sorted(key.strip().lower() for key in cls._REGISTRY)
+
+    @classmethod
     def answers_locally(cls, api_type: str) -> bool:
         """
         Whether a provider of *api_type* answers without a host.
@@ -412,7 +424,7 @@ class ApiTypesDispatcher:
     @classmethod
     def tags(
         cls, models_config: Dict[str, Any], merge_to_list: bool = True
-    ) -> Dict[str, object] | List:
+    ) -> Dict[str, object] | List[Any]:
         """
         Extract *tags* defined in the global model configuration.
 

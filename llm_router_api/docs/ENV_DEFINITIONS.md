@@ -56,6 +56,23 @@ All environment variables share the `LLM_ROUTER_` prefix. They are loaded from `
 > production start can still be aborted. Enable it only for local troubleshooting (`LLM_ROUTER_VERBOSE=1`,
 > `llm-router server start --verbose`) and never in production or on shared log storage.
 
+## Models config schema
+
+The shape of `models-config.json` is written down as a JSON Schema and checked when the file is loaded — so a provider
+without an `api_type`, a context length of `"many"` or a model `active_models` names but its group does not define is a
+message at startup, not a `KeyError` at the first request that reaches it.
+
+| Variable                          | Default                                        | Description                                                                                                                                                                                                                                                                                                                                                       |
+|-----------------------------------|------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_MODELS_CONFIG_SCHEMA` | `resources/schemas/models-config.schema.json`  | JSON Schema the models config is checked against at load time — and what an editor completes a config against (a config says which one through its own `$schema` key). `off` (or `none` / `false` / `no` / `0`) skips the check. A path that is not there, a schema that does not compile, or an environment without `jsonschema` costs the structural half of the check and nothing else. The same check runs offline as `llm-router config validate <configs...> [--schema FILE]`. |
+
+The rules a JSON Schema cannot express live in
+[`llm_router_api/core/config_schema.py`](llm_router_api/core/config_schema.py): an `api_type` the dispatcher does not
+resolve, an `api_host` that a provider of a dialling api type does not have, and a model `active_models` names but its
+group does not define. See [MODELS_CONFIG.md](MODELS_CONFIG.md).
+
+---
+
 ## Google Vertex AI variables (optional)
 
 Relevant only for providers with `api_type: "vertex_ai"` that do not carry an explicit

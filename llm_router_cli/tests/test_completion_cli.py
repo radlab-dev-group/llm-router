@@ -453,10 +453,10 @@ def test_option_choices_are_complete_and_unambiguous():
 def test_positional_arguments_are_classified():
     tree = _command_tree(CompletionCommand._top_parser())
     files = _paths_by_positional(tree, "file")
-    assert files == ["anonymizer run", "config merge"]
+    assert files == ["anonymizer run", "config merge", "config validate"]
     assert _paths_by_positional(tree, "instance") == ["server rm-instance"]
     # hosts and key ids are not files, and must not be completed as such
-    assert "config discover" not in files
+    assert "config discover" not in files  # hosts, not files
     assert "auth key delete" not in files
 
 

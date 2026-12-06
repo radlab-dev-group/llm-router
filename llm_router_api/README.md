@@ -109,6 +109,9 @@ Only the fields required by the router are needed: `id`, `api_host`, `api_token`
 and optionally `model_path`.
 
 **Configuration Details** – see the full schema and a ready‑made example in [MODELS_CONFIG.md](docs/MODELS_CONFIG.md).
+The file is also checked when it is loaded — against
+[`models-config.schema.json`](resources/schemas/models-config.schema.json) and the rules a schema cannot express — and
+offline with `llm-router config validate`.
 
 ---
 

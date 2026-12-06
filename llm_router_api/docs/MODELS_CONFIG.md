@@ -720,6 +720,63 @@ Every key is optional — a provider with no `mock` block at all still answers:
 
 ---  
 
+## ✅ The shape of the file
+
+The fields above are described in this document; the file is also **written down and checked**, and the check runs in
+two places that share one implementation.
+
+### 📐 The JSON Schema
+
+`resources/schemas/models-config.schema.json` (draft 2020‑12) says which keys exist, which are required, and what a
+*count* is (`input_size`, `nworkers`, `mock.chunks`) — a number, or a numeric string, because the loader converts
+either.  A config names the schema in its first line, which is what makes an editor check it while it is edited:
+
+```json
+{
+  "$schema": "../schemas/models-config.schema.json",
+  "google_models": { … }
+}
+```
+
+The schema is the **structure**: types, required keys, ranges.  `llm-router config merge` carries the pointer over, so a
+merged config is still checked while it is edited.
+
+### 🚦 The check at load time
+
+`ApiModelConfig` runs the same check over the **whole** file, including the models that are not active — a typo in a
+provider of a model someone will activate one day is cheaper to find today:
+
+```text
+ConfigSchemaError: 2 problem(s) in 'resources/configs/models-config.json'
+(LLM_ROUTER_MODELS_CONFIG_SCHEMA=off to start anyway):
+  - openai_models.gpt-4o.providers[0]: unknown api_type 'chatgpt' (supported: anthropic, …)
+  - active_models.openai_models: 'gpt-4o-mini' is not defined in the group
+```
+
+Three of the rules need something a JSON Schema cannot know, and live in
+[`llm_router_api/core/config_schema.py`](llm_router_api/core/config_schema.py):
+
+* an `api_type` the **dispatcher** does not resolve — its registry is the one list of api types that cannot go stale;
+* an `api_host` that a provider of a type which **dials** a host does not have (`builtin` and `mock` need none);
+* a model `active_models` names but its **group does not define** — and a group it names that is not in the file at all.
+  An empty list of a group that is not there is a placeholder, which is legitimate; a non‑empty one is the typo.
+
+Neither half is fatal by itself: a missing schema file, a missing `jsonschema` package or
+`LLM_ROUTER_MODELS_CONFIG_SCHEMA=off` drops the structural check and keeps the rest, and the loader's own rules
+(unique provider ids, the fallback chain) are unaffected.
+
+### 🔍 Without starting a server
+
+```bash
+llm-router config validate resources/configs/models-config.json
+llm-router config validate base.json override.json --schema resources/schemas/models-config.schema.json
+```
+
+`0` when every file is fine, `1` when at least one has a problem, `2` when nothing could be checked (no schema to check
+the structure against).  It is the check a CI job runs before a deploy.
+
+---
+
 ## 🧩 How `ModelHandler` uses the config
 
 1. **Construction**

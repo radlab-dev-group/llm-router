@@ -1,13 +1,15 @@
 """
-Tests for the ``llm-router config`` CLI command (discover / merge + --verbose).
+Tests for the ``llm-router config`` CLI command (discover / merge / validate).
 
 ``discover`` is exercised against an unreachable loopback port so the probe
-failure path (and its verbose trace) is deterministic and offline.
+failure path (and its verbose trace) is deterministic and offline.  ``validate``
+is the schema check the server runs at load time, without starting one.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from llm_router_cli.cli.commands.config import ConfigCommand
 
@@ -99,3 +101,159 @@ def test_merge_verbose_reports_skipped_file(tmp_path, capsys, caplog):
     log_text = "\n".join(r.getMessage() for r in caplog.records)
     assert "skipping" in log_text and str(bad) in log_text
     assert "Merge complete: 1 group(s) from 2 file(s), 1 skipped" in log_text
+
+
+# ---- the editor pointer -----------------------------------------------------
+
+
+def test_merge_carries_the_schema_pointer(tmp_path, capsys):
+    """A merged config is still checked while it is edited."""
+    first = {
+        "$schema": "../schemas/models-config.schema.json",
+        **_good_config(),
+    }
+    first_path = tmp_path / "first.json"
+    first_path.write_text(json.dumps(first), encoding="utf-8")
+    second_path = _config(tmp_path, _bad_config(), name="second.json")
+
+    assert ConfigCommand.run(["merge", str(first_path), str(second_path)]) == 0
+    merged = json.loads(capsys.readouterr().out)
+    assert merged["$schema"] == "../schemas/models-config.schema.json"
+    assert list(merged)[0] == "$schema"
+
+
+# ---- validate ---------------------------------------------------------------
+
+
+def _config(tmp_path, payload, name: str = "models-config.json") -> str:
+    """Write a models config to *tmp_path* and return its path."""
+    path = tmp_path / name
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path)
+
+
+def _good_config() -> dict:
+    """A config with the shape the schema asks for."""
+    return {
+        "active_models": {"mock_models": ["mock/echo"]},
+        "mock_models": {
+            "mock/echo": {
+                "providers": [
+                    {
+                        "id": "mock-echo",
+                        "api_host": None,
+                        "api_type": "mock",
+                        "provider_options": {"mock": {"reply": "hi"}},
+                    }
+                ]
+            }
+        },
+    }
+
+
+def test_validate_help_has_the_subcommand(capsys):
+    assert ConfigCommand.run(["validate", "--help"]) == 0
+    out = capsys.readouterr().out
+    assert "--schema" in out and "configs" in out
+
+
+def test_bare_config_lists_validate(capsys):
+    assert ConfigCommand.run([]) == 0
+    assert "validate" in capsys.readouterr().out
+
+
+def _bad_config() -> dict:
+    """A config whose provider is missing what the router needs from one."""
+    return {
+        "active_models": {"openapi": ["m1"]},
+        "openapi": {"m1": {"providers": [{"id": "p1"}]}},
+    }
+
+
+def test_validate_reports_a_good_config(tmp_path, capsys):
+    path = _config(tmp_path, _good_config())
+    assert ConfigCommand.run(["validate", path]) == 0
+    assert capsys.readouterr().out == f"{path}: ok\n"
+
+
+def test_validate_reports_every_problem(tmp_path, capsys):
+    path = _config(
+        tmp_path,
+        {
+            "active_models": {"openapi": ["m1"]},
+            "openapi": {
+                "m1": {
+                    "providers": [{"id": "p1"}],
+                    "fallback_model": "ghost",
+                }
+            },
+        },
+    )
+    assert ConfigCommand.run(["validate", path]) == 1
+    out = capsys.readouterr().out
+    assert f"{path}: 2 problem(s)" in out
+    assert "providers[0]: 'api_host' is a required property" in out
+    assert "providers[0]: 'api_type' is a required property" in out
+
+
+def test_validate_accepts_several_files(tmp_path, capsys):
+    good = _config(tmp_path, _good_config(), name="good.json")
+    bad = _config(tmp_path, _bad_config(), name="bad.json")
+    assert ConfigCommand.run(["validate", good, bad]) == 1
+    out = capsys.readouterr().out
+    assert f"{good}: ok" in out
+    assert f"{bad}: 2 problem(s)" in out
+
+
+def test_validate_reports_a_file_that_is_not_there(tmp_path, capsys):
+    missing = str(tmp_path / "nope.json")
+    assert ConfigCommand.run(["validate", missing]) == 1
+    assert "the file does not exist" in capsys.readouterr().err
+
+
+def test_validate_reports_invalid_json(tmp_path, capsys):
+    path = tmp_path / "models-config.json"
+    path.write_text("{oops", encoding="utf-8")
+    assert ConfigCommand.run(["validate", str(path)]) == 1
+    assert "invalid JSON" in capsys.readouterr().err
+
+
+def test_validate_uses_the_schema_it_is_given(tmp_path, capsys, monkeypatch):
+    from llm_router_api.base import constants
+
+    monkeypatch.setattr(constants, "MODELS_CONFIG_SCHEMA", "off", raising=False)
+    path = _config(
+        tmp_path,
+        {"active_models": {"openapi": ["m1"]}, "openapi": {"m1": {"providers": []}}},
+    )
+    assert ConfigCommand.run(["validate", path]) == 2  # nothing to check with
+    assert "no schema to check" in capsys.readouterr().err
+
+    schema = str(
+        Path(__file__).resolve().parents[2]
+        / "resources"
+        / "schemas"
+        / "models-config.schema.json"
+    )
+    assert ConfigCommand.run(["validate", path, "--schema", schema]) == 0
+    assert capsys.readouterr().out == f"{path}: ok\n"
+
+
+def test_validate_with_the_check_switched_off(tmp_path, capsys, monkeypatch):
+    """The rules that need no schema still run; the exit code says so."""
+    from llm_router_api.base import constants
+
+    monkeypatch.setattr(constants, "MODELS_CONFIG_SCHEMA", "off", raising=False)
+    payload = _good_config()
+    payload["mock_models"]["mock/echo"]["providers"][0]["api_type"] = "chatgpt"
+    path = _config(tmp_path, payload)
+    assert ConfigCommand.run(["validate", path]) == 1
+    assert "unknown api_type 'chatgpt'" in capsys.readouterr().out
+
+
+def test_validate_verbose_logs_the_summary(tmp_path, capsys, caplog):
+    good = _config(tmp_path, _good_config(), name="good.json")
+    bad = _config(tmp_path, _bad_config(), name="bad.json")
+    assert ConfigCommand.run(["validate", good, bad, "--verbose"]) == 1
+    log_text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "Validate: 1 file(s) ok, 1 with problems" in log_text

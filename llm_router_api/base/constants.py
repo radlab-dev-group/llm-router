@@ -32,6 +32,14 @@ MODELS_CONFIG_FILE = os.environ.get(
     "resources/configs/models-config.json",
 ).strip()
 
+# JSON Schema the models config is checked against when it is loaded.  The
+# file is also what an editor completes a config against; ``off`` (or any of
+# its synonyms) skips the check, and a path that is not there is not an error.
+MODELS_CONFIG_SCHEMA = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}MODELS_CONFIG_SCHEMA",
+    "resources/schemas/models-config.schema.json",
+).strip()
+
 # Timeout to external models api
 EXTERNAL_API_TIMEOUT = int(
     os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}EXTERNAL_TIMEOUT", 300)

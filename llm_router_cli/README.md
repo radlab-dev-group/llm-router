@@ -22,7 +22,7 @@ llm-router --version
 | Command          | Description                                                                       |
 |------------------|-----------------------------------------------------------------------------------|
 | `auth`           | Manage API keys, policies, and rate limiting                                      |
-| `config`         | Auto-discover local providers & merge configs                                     |
+| `config`         | Auto-discover local providers, merge configs, check them against their schema      |
 | `anonymizer run` | Anonymize text using a selectable algorithm                                       |
 | `util`           | Utility apps: `translate`, `genai-classifier`, `genai-data-augmentation`          |
 | `server`         | Manage the REST API server (`start` / `stop` / `status` / `list`), many instances |
@@ -284,6 +284,7 @@ printing zeros: the in-memory ledger of a running server is not visible from her
 ```
 llm-router config discover <host...> [-o FILE] [--all-ports] [--no-active]  # Auto-discover providers
 llm-router config merge <configs...> [-o FILE]                              # Merge multiple configs
+llm-router config validate <configs...> [--schema FILE]                     # Check configs against their schema
 ```
 
 ### `discover` — Scan hosts for local LLM servers
@@ -333,6 +334,28 @@ Merges provider entries recursively (overlay wins on conflict), unions `active_m
 | `<configs>`                | *(required)* | Input config files to merge                           |
 | `-o, --output-config-file` | *(stdout)*   | Output path for merged config                         |
 | `--verbose`                | `false`      | Enable verbose (DEBUG) logging of internal operations |
+
+### `validate` — Check models-config.json against its schema
+
+```bash
+llm-router config validate resources/configs/models-config.json
+llm-router config validate base.json override.json --schema resources/schemas/models-config.schema.json
+```
+
+The check the router runs when it loads a config, without starting one: a CI job, or an operator before a deploy. It
+reports the structural problems (`resources/schemas/models-config.schema.json`) plus the three rules a schema cannot
+express — an `api_type` the dispatcher does not resolve, an `api_host` a dialled provider does not have, a model
+`active_models` names but its group does not define. Every problem names the place it was found
+(`openai_models.gpt-4o.providers[0]`).
+
+| Flag        | Default      | Description                                                             |
+|-------------|--------------|-------------------------------------------------------------------------|
+| `<configs>` | *(required)* | Config files to check (at least one)                                    |
+| `--schema`  | env          | JSON Schema to check the structure against (`LLM_ROUTER_MODELS_CONFIG_SCHEMA`) |
+| `--verbose` | `false`      | Enable verbose (DEBUG) logging of internal operations                   |
+
+**Exit codes:** `0` every file is fine · `1` at least one has a problem · `2` nothing could be checked (no schema, so
+only the rules that need no schema were applied — a warning says so).
 
 ---
 

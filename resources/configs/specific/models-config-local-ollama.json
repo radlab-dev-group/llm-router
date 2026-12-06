@@ -1,4 +1,5 @@
 {
+  "$schema": "../../schemas/models-config.schema.json",
   "openai_models": {
     "gpt-oss:120b": {
       "providers": [
