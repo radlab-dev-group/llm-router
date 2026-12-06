@@ -59,7 +59,7 @@ Having a single source of truth for model definitions makes it easy to:
 | `id`           | `str`                     | Unique identifier for the provider instance (used for logging & selection).                                                         | `"gemma3_12b-vllm-71:7000"`     |
 | `api_host`     | `str`                     | Base URL of the provider API (must include protocol, may contain trailing slash).                                                   | `"http://192.168.100.71:7000/"` |
 | `api_token`    | `str`                     | Authentication token; empty string if not required.                                                                                 | `""`                            |
-| `api_type`     | `str`                     | Type of the backend – determines which concrete `BaseProvider` class is used (`openai`, `vllm`, `ollama`, …).                       | `"vllm"`                        |
+| `api_type`     | `str`                     | Type of the backend – determines which concrete `BaseProvider` class is used (`openai`, `vllm`, `ollama`, …). `mock` answers from the router itself — see [🎭 Mock providers](#-mock-providers-api_type-mock).                       | `"vllm"`                        |
 | `input_size`   | `int` (or numeric string) | Maximum context length the provider accepts. The `ApiModel.from_config` helper converts it to `int`.                                | `4096`                          |
 | `model_path`   | `str`                     | Path or name of the model on the provider side (used by Ollama, vLLM, etc.). May be empty for providers that infer it from the URL. | `"gpt-3.5-turbo-0125"`          |
 | `weight`       | `float`                   | Relative weight for **weighted‑random** load‑balancing strategies. Default `1.0`.                                                   | `0.1`                           |
@@ -67,7 +67,7 @@ Having a single source of truth for model definitions makes it easy to:
 | `keep_alive`   | `str`                     | Optional keep‑alive duration (e.g. `"35m"`). Empty or `null` means the provider is not kept alive.                                  | `"35m"`                         |
 | `tool_calling` | `bool`                    | Whether the provider supports tool‑calling (function calling).                                                                      | `true`                          |
 | `is_embedding` | `bool`                    | Whether the model is an embedding model (determines use of embedding endpoints).                                                    | `true`                          |
-| `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
+| `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. For `mock`: `reply`, `prompt_tokens`, `completion_tokens`, `chunks`, `latency_ms`, `dimensions` — see [🎭 Mock providers](#-mock-providers-api_type-mock). Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
 | `pricing`      | `object` (optional)    | Price list **of this provider**, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. It sits on the provider because a model is usually served by several of them and each bills differently; a model‑level block is inherited by the providers that lack one. Keys: `input`, `output` (either may be omitted, e.g. for embedding models) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
 
 ### 💰 `pricing` (price list)
@@ -588,6 +588,110 @@ resolved from the runtime (the example uses client credentials; the same
   }
 }
 ```
+
+### 🎭 Mock providers (`api_type: mock`)
+
+A provider that has **no host**: it answers from the router itself. That is what
+makes the router testable end to end without an LLM behind it — routing, the
+load‑balancing strategies, the auth policies, the token ledger, the cost
+estimate and the streaming path can all be exercised against a provider that is
+always up, always answers in a known shape and reports usage it decided in
+advance.
+
+It is registered like any other api type (`mock`), so it takes part in every
+strategy, and the health monitor records it as **available without a ping** —
+there is no address to probe, and probing one would only report it unreachable
+for lack of one.
+
+```json
+{
+  "mock_models": {
+    "mock/echo": {
+      "providers": [
+        {
+          "pricing": { "input": 0.0, "output": 0.0 },
+          "id": "mock-echo",
+          "api_host": "mock://local",
+          "api_token": "",
+          "api_type": "mock",
+          "input_size": 32000,
+          "model_path": "mock/echo",
+          "keep_alive": null,
+          "tool_calling": false,
+          "nworkers": 4
+        }
+      ]
+    },
+    "mock/echo-slow": {
+      "providers": [
+        {
+          "id": "mock-echo-slow",
+          "api_host": "mock://local",
+          "api_type": "mock",
+          "input_size": 32000,
+          "model_path": "mock/echo-slow",
+          "nworkers": 2,
+          "provider_options": {
+            "mock": { "reply": "The router answered this one itself.", "chunks": 6, "latency_ms": 400 }
+          }
+        }
+      ]
+    },
+    "mock/embed": {
+      "providers": [
+        {
+          "id": "mock-embed",
+          "api_host": "mock://local",
+          "api_type": "mock",
+          "input_size": 8192,
+          "model_path": "mock/embed",
+          "is_embedding": true,
+          "provider_options": { "mock": { "dimensions": 32 } }
+        }
+      ]
+    }
+  },
+  "active_models": {
+    "mock_models": ["mock/echo", "mock/echo-slow", "mock/embed"]
+  }
+}
+```
+
+What it answers with is configured per provider, under `provider_options.mock`.
+Every key is optional — a provider with no `mock` block at all still answers:
+
+| `provider_options.mock` key | Default | Meaning |
+|-----------------------------|---------|---------|
+| `reply`                     | the last `user` message, echoed | What the answer says. A resolved prompt (`prompt_str`) is echoed when there is no user message. |
+| `prompt_tokens`             | estimated from the request | The input count of `usage`. |
+| `completion_tokens`         | estimated from the answer | The output count of `usage`. |
+| `chunks`                    | `4` | How many deltas a streamed answer is cut into. |
+| `latency_ms`                | `0` | Think time, spread over the frames and capped at `60000` ms — enough to make a timeout or a latency graph interesting. |
+| `dimensions`                | `16` | Length of an embedding vector. |
+
+* **The shape.** `chat.completion` for a chat model, an embeddings body for a
+  provider with `is_embedding: true`, SSE frames for `stream: true`. The wire
+  format is OpenAI's, so a caller that cannot tell a mock provider from a real
+  OpenAI‑compatible one is the point. `system_fingerprint` is `llm-router-mock`.
+* **The counts.** Not declared, they are estimated at four characters per token.
+  The point is a number that moves with the text, so the ledger, the budget and
+  the cost of a request have something real to chew on rather than a constant.
+* **Streaming.** The answer is cut on word boundaries into `chunks` deltas —
+  each piece keeps the whitespace that followed it, so the deltas concatenate
+  back to the answer — then a `finish_reason: "stop"` frame, then a frame
+  carrying `usage`, then `data: [DONE]`. The usage sits in the last frame
+  exactly where a real provider puts it, so the usage tap that reads the raw
+  bytes of a stream finds it and a mocked stream lands in the ledger like a
+  real one.
+* **The vector.** An embedding is derived from the text (`sha256`, unit
+  length), so the same input always yields the same vector and two different
+  inputs differ — enough for a caller that computes a similarity or a semantic
+  route.
+* **Nothing is dialled.** The transport asks the api type whether a provider
+  answers without a host before it builds a URL, signs a header or opens a
+  socket. `keep_alive` does not apply either.
+
+---
 
 ### `active_models` section
 

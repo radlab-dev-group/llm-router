@@ -36,6 +36,7 @@ from llm_router_api.core.api_types.anthropic import AnthropicType
 from llm_router_api.core.api_types.vertex_ai import VertexAiType
 from llm_router_api.core.api_types.bedrock import BedrockType
 from llm_router_api.core.api_types.azure_openai import AzureOpenAiType
+from llm_router_api.core.api_types.mock import MOCK_API_TYPE, MockApiType
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------------
 API_TYPES = [
     "builtin",
+    MOCK_API_TYPE,
     "openai",
     "ollama",
     "lmstudio",
@@ -91,6 +93,7 @@ class ApiTypesDispatcher:
         "vertex_ai": VertexAiType,
         "bedrock": BedrockType,
         "azure_openai": AzureOpenAiType,
+        MOCK_API_TYPE: MockApiType,
     }
 
     # -----------------------------------------------------------------------
@@ -346,6 +349,45 @@ class ApiTypesDispatcher:
         except ValueError:
             return headers
         return impl.sign_request(provider, method, url, headers, body)
+
+    @classmethod
+    def answers_locally(cls, api_type: str) -> bool:
+        """
+        Whether a provider of *api_type* answers without a host.
+
+        The transport asks this before building a URL: a type that answers in
+        process needs no host, no signature and no socket.  Unknown
+        ``api_type`` values are treated as ``False``, like every other advisory
+        hook.
+        """
+        try:
+            return bool(cls._get_impl(api_type).answers_locally())
+        except ValueError:
+            return False
+
+    @classmethod
+    def respond(
+        cls,
+        api_type: str,
+        provider: Any,
+        params: Optional[Dict[str, Any]] = None,
+        prompt_str: Optional[str] = None,
+        stream: bool = False,
+    ) -> Optional[Any]:
+        """
+        Let *api_type* answer a request for *provider*, in process.
+
+        Only meaningful when :meth:`answers_locally` is ``True``.  An unknown
+        ``api_type`` yields ``None`` rather than raising, so the caller can
+        treat "no answer" as one condition.
+        """
+        try:
+            impl = cls._get_impl(api_type)
+        except ValueError:
+            return None
+        return impl.respond(
+            provider, params=params, prompt_str=prompt_str, stream=stream
+        )
 
     @classmethod
     def signed_body(cls, payload: Any) -> bytes:

@@ -181,6 +181,10 @@ For details on how to enable and configure keep‑alive, refer to the dedicated 
 3. **Update Constants (optional)**  
    If you need a new balance strategy, extend `BalanceStrategies` in `constants_base.py`.
 
+A provider does not have to be a host: `api_type: mock` answers from the router
+itself, which is how the whole thing is exercised without an LLM behind it. See
+[`mock`](./docs/MODELS_CONFIG.md) in the model configuration docs.
+
 ### Adding a New Endpoint
 
 1. Choose a base class:

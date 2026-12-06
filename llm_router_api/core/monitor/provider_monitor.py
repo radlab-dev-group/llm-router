@@ -350,13 +350,34 @@ class RedisProviderMonitor:
             (e.g. ``availability:<model_name>``).
         """
         provider_id = provider.get("id")
+        # ``.get`` — providers without an ``api_type`` field must not crash
+        # the monitor (KeyError used to take the worker down).
+        api_type = provider.get("api_type")
+
+        # A provider that answers **without a host** (``api_type: mock``) has
+        # nothing to ping: it is healthy by construction, so it is recorded as
+        # such rather than probed and marked unavailable for lack of an
+        # address.  Checked before the host is required, because such a
+        # provider may legitimately declare none.
+        if api_type and ApiTypesDispatcher.answers_locally(
+            str(api_type).strip().lower()
+        ):
+            self._consecutive_failures[provider_id] = 0
+            self._store_availability(
+                avail_key, provider_id, "true", "answers_locally"
+            )
+            self.logger.debug(
+                "[provider-monitor.status] %s answers locally model=%s "
+                "status=true reason=answers_locally",
+                provider_id,
+                model_name,
+            )
+            return
+
         host = provider.get("api_host")
         if not provider_id or not host:
             return
 
-        # ``.get`` — providers without an ``api_type`` field must not crash
-        # the monitor (KeyError used to take the worker down).
-        api_type = provider.get("api_type")
         base_url = host.rstrip("/")
 
         # Provider types that know their own probe (e.g. Vertex AI, whose
@@ -469,6 +490,32 @@ class RedisProviderMonitor:
             reason,
         )
 
+        self._store_availability(avail_key, provider_id, status, reason)
+
+    def _store_availability(
+        self,
+        avail_key: str,
+        provider_id: Optional[str],
+        status: Optional[str],
+        reason: str,
+    ) -> None:
+        """
+        Record the availability of one provider and why it is what it is.
+
+        Parameters
+        ----------
+        avail_key : str
+            Redis hash key of the model's availability (``availability:<model>``).
+        provider_id : Optional[str]
+            Provider the record is for.
+        status : Optional[str]
+            ``'true'`` / ``'false'``, or ``None`` to keep the last known value
+            (a transient failure below the hysteresis threshold).
+        reason : str
+            Diagnostic label stored in ``availability:reason`` so operators can
+            see *why* a provider left the active pool (``auth_error``,
+            ``not_found``, ``answers_locally``, …).
+        """
         try:
             if status is not None:
                 self._redis_client.hset(avail_key, provider_id, status)

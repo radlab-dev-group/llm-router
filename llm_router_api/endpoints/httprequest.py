@@ -60,6 +60,14 @@ class HttpRequestExecutor:
         """
         api_type = api_model_provider.api_type
 
+        # -- A PROVIDER WITH NO HOST (``api_type: mock``) -------------------
+        # There is nothing to send, so no URL is built, no header signed and
+        # no socket opened: the api type answers in process.
+        if ApiTypesDispatcher.answers_locally(api_type):
+            return ApiTypesDispatcher.respond(
+                api_type, api_model_provider, params, prompt_str
+            )
+
         full_url = self._prepare_full_url_ep(
             ep_url=ep_url, api_model_provider=api_model_provider
         )
@@ -206,6 +214,13 @@ class HttpRequestExecutor:
                     api_model_provider=api_model_provider,
                     force_text=force_text,
                 )
+
+        # -- A PROVIDER WITH NO HOST (``api_type: mock``) -------------------
+        # A forced text is fabricated by the router whatever the provider is,
+        # which is why it is handled above; from here on a local type answers
+        # itself, and its frames are what the usage tap reads.
+        if ApiTypesDispatcher.answers_locally(api_model_provider.api_type):
+            return self._local_stream(api_model_provider, params)
 
         # common preparation – the provider type finalises the body
         # (model‑name injection for OpenAI‑style backends, full protocol
@@ -379,6 +394,48 @@ class HttpRequestExecutor:
     # --------------------------------------------------------------------- #
     # Private helpers
     # --------------------------------------------------------------------- #
+    def _local_stream(self, api_model_provider: ApiModel, params: Dict[str, Any]):
+        """
+        Relay the frames of a provider that answers in process.
+
+        A real provider's usage is read off the **raw** bytes of its stream by
+        :class:`~llm_router_api.core.usage_tap.UsageTap`; a mock provider's
+        stream never reaches the tap on its own, so the relay feeds it the
+        frames as they are produced.  The tap is closed when the client stops
+        consuming — including on an error — which is what makes a stream that
+        was abandoned mid‑way report what it had already produced.
+
+        Parameters
+        ----------
+        api_model_provider : ApiModel
+            The provider that answers.
+        params : Dict[str, Any]
+            The processed request payload.
+
+        Returns
+        -------
+        Iterator[bytes]
+            The frames, as the streaming path expects them.
+        """
+        from llm_router_api.core.usage_tap import UsageTap
+
+        tap = UsageTap.build(self._endpoint, api_model_provider)
+        frames = ApiTypesDispatcher.respond(
+            api_model_provider.api_type, api_model_provider, params, stream=True
+        )
+
+        def _relay() -> Iterator[bytes]:
+            try:
+                for frame in frames or ():
+                    if tap is not None:
+                        tap.feed(frame)
+                    yield frame
+            finally:
+                if tap is not None:
+                    tap.close()
+
+        return _relay()
+
     def _log_provider_error(
         self,
         method: str,
