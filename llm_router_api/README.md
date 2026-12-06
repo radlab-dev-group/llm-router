@@ -219,6 +219,18 @@ You can scrape this endpoint with a Prometheus server or query it manually.
 
 ---
 
+## Request Tracing
+
+Every request gets an id — `X-Request-ID` off the request, or one minted for it — echoed on the
+response and stamped onto every log record, so a single grep returns one whole request across the
+router. Optionally continued from a caller's W3C `traceparent`, and recorded as OpenTelemetry spans
+when that is installed.
+
+See **[TRACING.md](./docs/TRACING.md)** for the header contract, the sanitising rules and the log
+format.
+
+---
+
 ## License
 
 `llm-router-api` is released under the **Apache 2.0**. See the `LICENSE` file in the repository for full terms.  
