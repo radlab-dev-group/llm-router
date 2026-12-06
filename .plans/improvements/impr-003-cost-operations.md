@@ -20,10 +20,12 @@
 `resources/configs/models-config*.json`, dashboard Grafany.
 
 **Testy:** `test_config_schema.py` (88), `test_mock_api_type.py` (91),
-`test_tracing.py` (94), `test_key_store.py` (83), `test_lb_cost_strategies.py`
-(49), `test_auth_token_budget.py` (53), `test_provider_monitor.py` (37),
+`test_tracing.py` (94), `test_key_store.py` (83),
+`test_usage_ledger.py` (64), `test_lb_cost_strategies.py`
+(49), `test_usage_command.py` (43), `test_auth_token_budget.py` (53),
+`test_provider_monitor.py` (37),
 `test_record_helpers.py` (37), `test_config_cli.py` (17),
-`test_grafana_dashboard.py` (10) — łącznie **2850 passed** w
+`test_grafana_dashboard.py` (10) — łącznie **2874 passed** w
 `llm_router_api` + `llm_router_cli` (baseline `main`: 2751).
 
 ---
@@ -222,6 +224,8 @@ strukturalną połówkę i nic więcej.
 | `test_mock_api_type.py` | 91 | kształty completion/stream/embedding, dzielenie na ramki, latency, tap na streamie lokalnym, `/v1/models`, `/api/usage` |
 | `test_tracing.py` | 94 | request id, `[request_id=…]`, parsing `traceparent`, `init_tracing` bez SDK / bez exportera |
 | `test_key_store.py` | 83 | okno rotacji w memory/redis/vault, projekcje, `rotation_*_record()` |
+| `test_usage_ledger.py` | 64 | zapis i odczyt bucketów, retencja, rezerwacje, `model_name` w roll-upie |
+| `test_usage_command.py` | 43 | tabela, `--by-model`/`--json`, martwy Redis, notatka pamięci, cała powierzchnia `--url` |
 | `test_lb_cost_strategies.py` | 49 | `cheapest` deterministycznie, wagi ∝ cheapness, niecennikowany = najdroższy |
 | `test_auth_token_budget.py` | 53 | budżet tokenów **i** dolarów, rezerwacja + rozliczenie, `429` z `Retry-After` |
 | `test_provider_monitor.py` | 37 | provider lokalny zdrowy bez hosta |
@@ -317,7 +321,95 @@ Wynik: **api 553 (27 pod baseline) · lib 0 · cli 99 (at baseline)** —
 
 ---
 
-## 10. Co dalej (kandydaci na impr-004)
+## 10. `usage show` pokazywał zera — trzy poprawki
+
+Ostatnim przedmiotem rundy był ratchet mypy, więc po nim odpalono własne
+narzędzie:
+
+```
+Period: 2026-12   Backend: memory
+METRIC           VALUE
+-------------  -------
+requests             0
+input tokens         0
+output tokens        0
+total tokens         0
+cost           $0.0000
+```
+
+Zera były prawdziwe dla **procesu, który pisało CLI** — nie dla routera.
+
+### 10.1 Diagnoza w dwóch krokach
+
+1. **Ledger zapisuje poprawnie.** Serwer w tle (`server start -i usage-probe`,
+   port 8080), dwa requesty na `/v1/chat/completions` (`mock/echo`,
+   `mock/embed`) → `GET /api/usage` zwraca `requests: 2`, `total_tokens: 6`,
+   `backend: memory` i oba modele w `by_model`. Strona zapisu jest w porządku.
+2. **CLI tego nie widzi.** `usage show` czyta Redisa *wprost*. Bez hosta mówi
+   `No Redis host for the usage ledger` — dobrze. Z hostem, przy nikim
+   nasłuchującym, `_scan` / `_read_bucket` połykają wyjątek do `logger.debug`,
+   ustawiają `_redis_broken` i budują raport z własnej, pustej pamięci procesu
+   CLI → zera, `Backend: memory` i exit `0`. Odtworzone dokładnie:
+   `LLM_ROUTER_AUTH_REDIS_HOST=localhost llm-router usage show`. Na tej
+   maszynie nie ma żadnego Redisa, więc to nie był przypadek teoretyczny — był
+   to pierwszy raport, jaki ktokolwiek w tym narzędziu zobaczył.
+
+Przy okazji wyszło, że **`by_model` raportowało slug, nie nazwę**:
+`model_bucket_key()` przechodzi przez `_model_slug()` (`:` i `/` → `_`), a
+`_list_models()` nigdy nie odwraca tej zamiany, więc w tabeli wyskakiwało
+`mock_echo` i `google_gemma-3`. Slug jest przy tym **stratny** — `mock/echo` i
+`mock_echo` schodzą do tego samego klucza — więc nazwa musi jechać obok
+liczb, a nie być zgadywana z klucza.
+
+### 10.2 Co poprawiono
+
+* **`core/usage.py` — nazwa jedzie z liczbami.** Nowe pole hasha `model_name`,
+  zapisywane w bucketach per model (`hset`, gdy nazwa jest niepusta);
+  `_record_memory` trzyma je tak samo. `record()` niesie teraz pary
+  `(bucket, name)`, bo bucket klucza nazwy nie ma. `_read_bucket` zwraca
+  `Dict[str, Any]`, pisany jawną pętlą — liczniki jako `int`, nazwa jako
+  `str`, bo `int(value)` padłoby na tekście. `_model_rows` bierze
+  `data.get(FIELD_MODEL_NAME) or slug`, więc bucket napisany zanim pole
+  istnieje pokazuje dalej swój slug. Magazyn pamięci jest opisany jako
+  `Dict[str, Dict[str, Any]]`, bo trzyma oba te typy — bez tego mypy raportowało
+  `Incompatible types in assignment` na wierszu z nazwą.
+* **`cli/commands/usage.py` — ping przed pierwszym odczytem.**
+  `_require_a_readable_ledger()` woła `client.ping()` i na wyjątku rzuca
+  `Cannot read the usage ledger at <host>:<port>/<db>: …` → `fail()`. Ledger
+  nie do odczytu degradował się do pamięci procesu, a tabela zer z
+  nieosiągniętego ledgera jest nierozróżnialna od miesiąca bez ruchu. Ping
+  idzie **przed** pierwszym licznikiem, żeby raport nie powstał z Redisa,
+  którego nikt nie dotknął.
+* **Notatka o pamięci.** Gdy raport naprawdę przyszedł z `memory` (i nie przez
+  `--url`), pod tabelą dokłada się wyjaśnienie, że liczniki są w pamięci
+  workerów — ani Redis, ani plik ich nie trzymają. Sam wiersz `Backend: memory`
+  był za cichy.
+* **`--url` / `--api-key`** — drugie wejście: `GET /api/usage` działającego
+  serwera, jedyny widok routera, który trzyma ledger w pamięci workerów.
+  Dopełnia `http://`, bierze prefix z `LLM_ROUTER_EP_PREFIX`, wysyła
+  `by_model` / `key_id` / `period` i `Authorization: Bearer`, rozpakowuje
+  `{"body": …}`. Wyjątek transportu, status ≠ 200, brak JSON-a i brak `body`
+  to `ValueError` z adresem w komunikacie; `_error_detail` pomija stronę HTML
+  (160 znaków HTMLa nie mówi więcej niż `HTTP 404`). `--url` dokłada też blok
+  **budżetu**, który zna tylko endpoint — limit leży w polityce klucza, a
+  ledger o politykach nie wie. Timeout `SERVER_TIMEOUT_SECONDS = 10`, żeby
+  serwer, który żyje, ale nie odpowiada, też kończył błędem.
+* **Docstring modułu** naprawiony — opisywał flagę `--all`, która nigdy nie
+  istniała (jest `--by-model`, `--json`, `--url`).
+
+### 10.3 Trzy testy, które zapisały błąd
+
+`test_usage_endpoint.py` (dwie asercje) i `test_mock_api_type.py` (jedna)
+twierdziły, że `by_model` zwraca `google_gemma-3` / `mock_echo` — czyli
+zakodowały slug jako oczekiwanie i przez to trzymały go w kodzie. Poprawione
+na nazwy.
+
+**Testy:** `test_usage_ledger.py` 64 (+4), `test_usage_command.py` 43 (+19),
+`test_usage_endpoint.py` + `test_mock_api_type.py` razem 124.
+
+---
+
+## 11. Co dalej (kandydaci na impr-004)
 
 | Kandydat | Dlaczego teraz |
 |---|---|
