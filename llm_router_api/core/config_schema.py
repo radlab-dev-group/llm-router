@@ -405,7 +405,7 @@ def _provider_problems(config: Dict[str, Any]) -> List[str]:
 
 
 def _iter_models(
-    config: Dict[str, Any]
+    config: Dict[str, Any],
 ) -> Iterator[Tuple[str, str, Dict[str, Any]]]:
     """
     Walk every model definition of the file.
