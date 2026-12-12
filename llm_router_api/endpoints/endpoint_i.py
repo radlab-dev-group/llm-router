@@ -45,6 +45,7 @@ from llm_router_lib.data_models.constants import (
     MODEL_NAME_PARAMS,
     LANGUAGE_PARAM,
     CLEAR_PREDEFINED_PARAMS,
+    MCP_TOOL_MAPPING_PAYLOAD_KEY,
 )
 
 from llm_router_api.base.constants_base import ALL_PROVIDERS
@@ -1588,7 +1589,97 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         """
         params = self.prepare_payload(params)
         params = self._run_utils_plugins(payload=params)
+        return self._capture_mcp_tool_mapping(params)
+
+    def _capture_mcp_tool_mapping(self, params: Optional[Dict[str, Any]]):
+        """
+        Lift the MCP tool mapping out of the payload into the request scope.
+
+        The ``codex_mcp_compat`` utils plugin stashes the flat → (namespace,
+        name) mapping under the internal ``_mcp_tool_mapping`` key when it
+        flattens the namespaced MCP tools of a Responses API request.  The
+        key is popped here — right after the utils pipeline, before
+        guardrails, masking and dispatch — and kept in
+        :mod:`~llm_router_api.core.request_context`, so the key never
+        reaches the provider and the response side (the non-streaming
+        restore and the stream filter) finds the mapping of *this* request
+        rather than a global one: concurrent Codex sessions may use
+        different tool sets.
+
+        Setting is sticky — only a mapping that is present and non-empty is
+        written, and :func:`~llm_router_api.core.request_context
+        .start_request` clears the slot for every fresh request — so a
+        provider failover that re-enters the pipeline with the original
+        payload re-flattens it and re-writes the same mapping without the
+        response side ever losing it.
+
+        Parameters
+        ----------
+        params : Optional[Dict[str, Any]]
+            The payload the utils pipeline returned.
+
+        Returns
+        -------
+        Optional[Dict[str, Any]]
+            The same payload, without the internal key.
+        """
+        if not isinstance(params, dict):
+            return params
+
+        mapping = params.pop(MCP_TOOL_MAPPING_PAYLOAD_KEY, None)
+
+        if mapping:
+            request_context.set_mcp_tool_mapping(mapping)
+
         return params
+
+    def _restore_mcp_tool_identities(self, result: Any) -> Any:
+        """
+        Restore MCP tool identities in one non-streaming response body.
+
+        The return leg of the compatibility layer: the backend echoed the
+        flat function names it was given, and the mapping the request's
+        flatten step stashed says which MCP identity each flat name came
+        from.  The utils pipeline's ``restore_response`` hook does the
+        renaming; a body without namespace tools — no mapping in the request
+        scope — is returned untouched, and a hook that raises leaves the
+        names the backend echoed rather than failing the request.
+
+        Parameters
+        ----------
+        result : Any
+            The parsed response body.
+
+        Returns
+        -------
+        Any
+            The restored body — or *result* itself when there was nothing
+            to restore.
+        """
+        mapping = request_context.get_mcp_tool_mapping()
+
+        if not mapping or not isinstance(result, dict):
+            return result
+
+        pipeline = self._utils_pipeline
+
+        if pipeline is None:
+            return result
+
+        restore = getattr(pipeline, "restore_response", None)
+
+        if not callable(restore):
+            return result
+
+        try:
+            return restore(response=result, mapping=mapping)
+        except Exception as e:
+            self.logger.warning(
+                "MCP identity restore failed — the response is returned "
+                "with the names the backend echoed: %s",
+                e,
+            )
+            return result
 
     def _guardrail_blocked_response(
         self,
@@ -1806,8 +1897,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         try:
             if self._prepare_response_function is not None:
                 result = self._prepare_response_function(response)
-                return result
-            return response.json()
+            else:
+                result = response.json()
+            return self._restore_mcp_tool_identities(result)
         except json.JSONDecodeError:
             provider_id = api_model_provider.id if api_model_provider else "unknown"
             self.logger.error(

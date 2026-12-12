@@ -14,12 +14,14 @@ import contextlib
 
 from enum import Enum, auto
 from requests import Response
-from typing import Iterator, Dict, Any, Optional
+from typing import Callable, Dict, Any, Iterator, Optional
 
 from llm_router_api.base.constants_base import OPENAI_COMPATIBLE_PROVIDERS
 from llm_router_api.core.api_types.bedrock import BedrockConverters
 from llm_router_api.core.http_session import get_http_session, http_timeout
 from llm_router_api.core.api_types.dispatcher import ApiTypesDispatcher
+from llm_router_api.core import request_context
+from llm_router_api.core.sse_rewriter import rewrite_sse_stream
 from llm_router_api.core.usage_tap import UsageTap
 from llm_router_api.core.api_types.eventstream import (
     AwsEventStreamError,
@@ -379,6 +381,59 @@ class StreamHandler:
     # Shared helper for passthrough streaming
     # ------------------------------------------------#
 
+    @staticmethod
+    def _resolve_mcp_sse_rewriter(
+        endpoint: Any,
+    ) -> Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]]:
+        """
+        Build the per-request SSE rewriter of the MCP compatibility layer.
+
+        The Codex MCP layer restores a stream event by event: the request's
+        MCP tool mapping — lifted out of the request scope when the utils
+        pipeline flattened the namespaced tools — is handed, event by event,
+        to the endpoint's utils pipeline, whose hooks rewrite the
+        ``function_call`` identities the backend echoed.  The mapping is
+        read here, at dispatch time, and closed over: the generator is
+        consumed after the view returned, the same trap ``UsageTap.build``
+        documents for ``flask.g``.
+
+        ``None`` means "nothing to restore": the request carried no
+        namespace tools, the endpoint runs no utils pipeline, the installed
+        pipeline predates the response hooks, or no hook is registered — in
+        every case the stream is relayed untouched.
+
+        Parameters
+        ----------
+        endpoint : Any
+            The endpoint that owns the request.
+
+        Returns
+        -------
+        Optional[Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]]
+            The event rewriter for :func:`rewrite_sse_stream`, or ``None``.
+        """
+        mapping = request_context.get_mcp_tool_mapping()
+
+        if not mapping:
+            return None
+
+        pipeline = getattr(endpoint, "_utils_pipeline", None)
+
+        if pipeline is None:
+            return None
+
+        rewrite = getattr(pipeline, "rewrite_stream_event", None)
+
+        if not callable(rewrite):
+            return None
+
+        def _rewrite_event(
+            event: Dict[str, Any],
+        ) -> Optional[Dict[str, Any]]:
+            return rewrite(event=event, mapping=mapping)
+
+        return _rewrite_event
+
     def _passthrough_generator(
         self,
         method: str,
@@ -388,6 +443,9 @@ class StreamHandler:
         endpoint,
         api_model_provider,
         options: Optional[Dict[str, Any]],
+        sse_rewriter: Optional[
+            Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]
+        ] = None,
     ) -> Iterator[bytes]:
         """
         Shared generator used by ``stream_openai`` and ``stream_ollama``.
@@ -403,6 +461,7 @@ class StreamHandler:
                     payload=payload,
                     headers=headers,
                     api_model_provider=api_model_provider,
+                    sse_rewriter=sse_rewriter,
                 )
             except requests.RequestException as exc:
                 self._log_request_error(endpoint, exc)
@@ -443,6 +502,10 @@ class StreamHandler:
 
         headers["Accept"] = "text/event-stream"
 
+        # Resolved here, not inside the generator: the mapping is read off
+        # the request scope while the view is still on the stack.
+        sse_rewriter = self._resolve_mcp_sse_rewriter(endpoint)
+
         # Use the shared generator – removes duplicated try/except boilerplate
         return self._passthrough_generator(
             method=method,
@@ -452,6 +515,7 @@ class StreamHandler:
             endpoint=endpoint,
             api_model_provider=api_model_provider,
             options=options,
+            sse_rewriter=sse_rewriter,
         )
 
     def stream_lmstudio(
@@ -958,7 +1022,13 @@ class StreamHandler:
 
     @staticmethod
     def _passthrough_stream(
-        method, url, endpoint, payload, headers, api_model_provider=None
+        method,
+        url,
+        endpoint,
+        payload,
+        headers,
+        api_model_provider=None,
+        sse_rewriter=None,
     ) -> Iterator[bytes]:
         resp = _open_stream(
             endpoint, method, url, payload, headers, api_model_provider
@@ -966,7 +1036,12 @@ class StreamHandler:
 
         with resp as r:
             _raise_for_status(r)
-            for chunk in _guarded_body(r.iter_content(chunk_size=None)):
+            chunks = _guarded_body(r.iter_content(chunk_size=None))
+            if sse_rewriter is not None:
+                # The usage tap (wrapped inside ``_open_stream``) sees the
+                # raw bytes; the rewriter sits after it, on the way out.
+                chunks = rewrite_sse_stream(chunks, sse_rewriter)
+            for chunk in chunks:
                 if chunk:
                     yield chunk
 

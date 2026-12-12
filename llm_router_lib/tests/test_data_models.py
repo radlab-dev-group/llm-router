@@ -252,4 +252,5 @@ def test_string_constants() -> None:
         "response_time",
         "mask_payload",
         "masker_pipeline",
+        dm_const.MCP_TOOL_MAPPING_PAYLOAD_KEY,
     }

@@ -92,6 +92,16 @@ They cover configuration, scores and thresholds, calibration/holdout replay, eva
 - **POST** `/responses` — OpenAI‑like responses endpoint (requires `chat` permission).
 - **POST** `/v1/responses` — OpenAI‑like responses endpoint v1 (requires `chat` permission).
 
+A Codex session with MCP servers arrives here carrying its MCP tools as `type: "namespace"` groups —
+a shape a local backend does not understand. The `codex_mcp_compat` utils plugin flattens them into
+flat `function` tools on the way out and stashes the flat → `(namespace, name)` mapping; the
+responses endpoint restores the `function_call` identities on the way back — a non-streaming body
+after its response conversion, and a stream (the CLI's default) through the SSE rewriter in
+`core/sse_rewriter.py`, which the stream handler arms only when the request carried namespace tools.
+Both hooks fail open, and the layer needs no endpoint flag of its own: a request without namespace
+tools passes through untouched. See the
+[Codex MCP compatibility README](https://github.com/radlab-dev-group/llm-router-plugins/blob/main/llm_router_plugins/utils/codex_mcp/README.md).
+
 #### Embeddings
 
 - **POST** `/embeddings` — Standard embeddings (requires `embedding` permission).
