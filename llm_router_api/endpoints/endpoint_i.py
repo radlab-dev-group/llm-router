@@ -1688,6 +1688,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
             return result
 
         try:
+            # The hook is contributed by the plugin, not declared on the
+            # pipeline class, so pylint only ever infers the ``None`` default.
+            # pylint: disable=not-callable
             return restore(response=result, mapping=mapping)
         except Exception as e:
             self.logger.warning(

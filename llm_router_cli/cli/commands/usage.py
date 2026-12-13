@@ -365,7 +365,7 @@ class UsageCommand(BaseCommand):
         except Exception as exc:  # refused, DNS, timeout, TLS
             raise ValueError(
                 f"Cannot read the usage ledger at {url}{endpoint}: {exc}"
-            )
+            ) from exc
         if response.status_code != 200:
             raise ValueError(
                 f"{url}{endpoint} answered HTTP {response.status_code}"
