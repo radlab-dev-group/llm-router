@@ -291,7 +291,6 @@ def install_request_context(
         trace = traceparent_from_headers(request.headers)
         if trace is not None:
             g.traceparent = trace
-        return None
 
     @flask_app.after_request
     def _echo_request_id(
@@ -424,9 +423,8 @@ def _span_processor(kind: str, endpoint: str) -> Optional[Any]:
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
             OTLPSpanExporter,
         )
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor as _BSP
 
-        return _BSP(OTLPSpanExporter(endpoint=endpoint))
+        return BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint))
     logger.warning("[tracing] Unknown %s exporter; spans are not exported", kind)
     return None
 

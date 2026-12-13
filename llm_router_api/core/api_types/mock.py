@@ -86,7 +86,7 @@ _WORD_TOKENS = re.compile(r"\S+\s*|\s+")
 SYSTEM_FINGERPRINT = "llm-router-mock"
 
 #: The token of a call that is never made, for the headers a log or a monitor reads.
-MOCK_TOKEN = "mock"
+MOCK_TOKEN = "mock"  # nosec B105 - a placeholder, never a credential
 
 
 def _field(provider: Any, name: str, default: Any = None) -> Any:
