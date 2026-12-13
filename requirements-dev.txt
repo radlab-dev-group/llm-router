@@ -32,3 +32,11 @@ pandas
 fakeredis
 ## lets fakeredis execute the real Lua scripts of the LB strategies
 lupa
+
+## optional integrations the tests exercise but the package keeps optional:
+## the config-schema structure check (llm_router_api.core.config_schema) and
+## the OpenTelemetry tracer (llm_router_api.core.tracing).  The OTLP exporter
+## ships in its own distribution and the tracing tests stub it, so it stays out.
+jsonschema
+opentelemetry-api
+opentelemetry-sdk
