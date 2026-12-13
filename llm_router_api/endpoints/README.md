@@ -98,8 +98,9 @@ flat `function` tools on the way out and stashes the flat → `(namespace, name)
 responses endpoint restores the `function_call` identities on the way back — a non-streaming body
 after its response conversion, and a stream (the CLI's default) through the SSE rewriter in
 `core/sse_rewriter.py`, which the stream handler arms only when the request carried namespace tools.
-Both hooks fail open, and the layer needs no endpoint flag of its own: a request without namespace
-tools passes through untouched. See the
+Both hooks fail open, and the layer has no endpoint flag of its own: the plugin's switch —
+`LLM_ROUTER_CODEX_MCP_ENABLED`, off by default and exported by both run scripts — decides whether
+it runs at all, and a request without namespace tools passes through untouched. See the
 [Codex MCP compatibility README](https://github.com/radlab-dev-group/llm-router-plugins/blob/main/llm_router_plugins/utils/codex_mcp/README.md).
 
 #### Embeddings

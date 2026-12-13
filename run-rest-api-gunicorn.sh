@@ -199,6 +199,7 @@ export LLM_ROUTER_AUTH_AUDIT=${LLM_ROUTER_AUTH_AUDIT:-""}
 #   agentic_routing_codex
 #   agentic_routing_claude_code
 #   agentic_knowledge
+#   codex_mcp_compat
 #export LLM_ROUTER_UTILS_PLUGINS_PIPELINE=${LLM_ROUTER_UTILS_PLUGINS_PIPELINE:-"simple_semantic_routing,langchain_rag"}
 export LLM_ROUTER_UTILS_PLUGINS_PIPELINE=${LLM_ROUTER_UTILS_PLUGINS_PIPELINE:-""}
 
@@ -257,6 +258,18 @@ export LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CODEX_REDIS_SSL_KEYFILE=${LLM_ROUTER_
 # Short positive timeouts [s] so a dead Redis cannot stall a routing decision (default 1.0)
 export LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CODEX_REDIS_SOCKET_CONNECT_TIMEOUT=${LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CODEX_REDIS_SOCKET_CONNECT_TIMEOUT:-1.0}
 export LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CODEX_REDIS_SOCKET_TIMEOUT=${LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CODEX_REDIS_SOCKET_TIMEOUT:-1.0}
+
+# ------------ Codex MCP Compatibility (optional, requires the llm-router-plugins package)
+# Activated by adding codex_mcp_compat to LLM_ROUTER_UTILS_PLUGINS_PIPELINE (after the routing plugins).
+# The plugin flattens the MCP namespace tool groups a Codex CLI session with MCP servers carries
+# into flat function tools on the way out, and the responses endpoint restores the function_call
+# identities on the way back. Off by default: the plugin loads with the pipeline but stays inert
+# until the switch is on. Full list: llm_router_api/docs/ENV_DEFINITIONS.md (section: Codex MCP
+# compatibility variables).
+# Turn the MCP compatibility layer on (default off)
+export LLM_ROUTER_CODEX_MCP_ENABLED=${LLM_ROUTER_CODEX_MCP_ENABLED:-"false"}
+# Join between namespace and tool name when flattening (default __)
+export LLM_ROUTER_CODEX_MCP_SEPARATOR=${LLM_ROUTER_CODEX_MCP_SEPARATOR:-"__"}
 
 # ------------ Agentic Knowledge Layer (optional, requires the llm-router-plugins package)
 # Activated by adding agentic_knowledge to LLM_ROUTER_UTILS_PLUGINS_PIPELINE.

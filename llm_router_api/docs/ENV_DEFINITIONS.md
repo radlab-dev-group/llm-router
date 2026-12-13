@@ -378,6 +378,24 @@ memory rather than production Redis; save experimental parameters in that file b
 
 ---
 
+## Codex MCP compatibility variables
+
+Requires the `llm-router-plugins` package. When `LLM_ROUTER_UTILS_PLUGINS_PIPELINE` includes
+`codex_mcp_compat` (listed after the routing plugins), the plugin flattens the `type: "namespace"` tool groups a Codex CLI
+session with MCP servers carries into the flat `type: "function"` definitions a local backend understands, stashes the
+flat → (namespace, name) mapping for the responses endpoint, and the endpoint restores the `function_call` identities
+on the way back. The plugin loads with the pipeline but stays inert until the master switch is on; both variables are
+read once at plugin construction. Booleans accept `1/0`, `true/false`, `yes/no`, `on/off`.
+
+| Variable                          | Default | Description                                                                                                            |
+|-----------------------------------|---------|------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_CODEX_MCP_ENABLED`    | `false` | Master switch of the flatten/restore layer. An unrecognized value is logged and read as off.                           |
+| `LLM_ROUTER_CODEX_MCP_SEPARATOR`  | `__`    | The join between a namespace and a tool name when flattening, e.g. `_` for `docs_search`. Blank falls back to `__`.    |
+
+Full plugin documentation (the flatten/restore library, the mapping contract with the router and the verification recipe):
+[`llm_router_plugins/utils/codex_mcp/README.md`](https://github.com/radlab-dev-group/llm-router-plugins/blob/main/llm_router_plugins/utils/codex_mcp/README.md)
+in the `llm-router-plugins` repository.
+
 ## Agentic Claude Code Routing variables
 
 Requires the `llm-router-plugins` package. When `LLM_ROUTER_UTILS_PLUGINS_PIPELINE` includes
@@ -563,8 +581,7 @@ variables configure the RAG plugin:
 |-------------------------------------|-----------|--------------------------------------------------------------------------------------------------|
 | `LLM_ROUTER_UTILS_PLUGINS_PIPELINE` | *(empty)* | Comma-separated list of utility plugins to apply (e.g. `simple_semantic_routing,langchain_rag,agentic_routing_codex`). |
 
-Available plugins: `simple_semantic_routing`, `semantic_biencoder_routing`, `langchain_rag`, `agentic_routing_codex`, `agentic_routing_claude_code`, `agentic_knowledge`. Each plugin has additional configuration documented above.
-configuration documented above.
+Available plugins: `simple_semantic_routing`, `semantic_biencoder_routing`, `langchain_rag`, `agentic_routing_codex`, `agentic_routing_claude_code`, `agentic_knowledge`, `codex_mcp_compat`. Each plugin has additional configuration documented above.
 
 ---
 
