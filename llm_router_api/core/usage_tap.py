@@ -55,10 +55,11 @@ USAGE_MARKERS = (b'"usage"', b'"usageMetadata"', b'"prompt_eval_count"')
 #: Payload field that asks an OpenAI‑compatible provider for stream usage.
 STREAM_OPTIONS_KEY = "stream_options"
 
-#: api types that understand ``stream_options.include_usage``.  Anything else
-#: (Ollama, LM Studio, Bedrock's signed body, Anthropic, Vertex) either reports
-#: usage on its own or would reject the unknown field.
-STREAM_USAGE_API_TYPES = frozenset({"openai", "vllm", "azure_openai"})
+#: api types that understand ``stream_options.include_usage`` on Chat
+#: Completions.  Anything else (Ollama, LM Studio, Bedrock's signed body,
+#: Anthropic, Vertex) either reports usage on its own or would reject the
+#: unknown field.
+STREAM_USAGE_API_TYPES = frozenset({"openai", "vllm", "azure_openai", "llama.cpp"})
 
 #: A single line longer than this is dropped instead of buffered: a provider
 #: that never sends a newline must not grow the tap without bound.
@@ -101,6 +102,13 @@ def extract_usage(obj: Any) -> Tuple[Optional[int], Optional[int], Optional[int]
     total: Optional[int] = None
 
     usage = obj.get("usage")
+    if not isinstance(usage, dict):
+        # OpenAI Responses API SSE events (``response.completed``,
+        # ``response.incomplete``, ``response.done``) carry ``usage`` nested
+        # under ``obj["response"]`` instead of at the top level.
+        nested_response = obj.get("response")
+        if isinstance(nested_response, dict):
+            usage = nested_response.get("usage")
     if isinstance(usage, dict):
         prompt = _as_int(usage.get("prompt_tokens"))
         if prompt is None:
@@ -296,6 +304,11 @@ class UsageTap:
         # A provider that rejects the unknown field can opt out on its own:
         # ``provider_options.stream_options: false`` in models-config.
         opted_out = provider_options.get(STREAM_OPTIONS_KEY) is False
+        # Responses API (``/responses``, ``/v1/responses``) emits usage on
+        # ``response.completed`` natively and does not accept
+        # ``stream_options.include_usage``.
+        endpoint_name = str(getattr(endpoint, "name", "") or "").lower()
+        is_responses_ep = "responses" in endpoint_name
         return UsageTap(
             reporter=reporter,
             api_type=api_type,
@@ -303,6 +316,7 @@ class UsageTap:
                 STREAM_INCLUDE_USAGE
                 and api_type in STREAM_USAGE_API_TYPES
                 and not opted_out
+                and not is_responses_ep
             ),
         )
 
@@ -328,6 +342,8 @@ class UsageTap:
         if not self._inject or not payload.get("stream"):
             return payload
         if STREAM_OPTIONS_KEY in payload:
+            return payload
+        if "input" in payload and "messages" not in payload:
             return payload
         prepared = dict(payload)
         prepared[STREAM_OPTIONS_KEY] = {"include_usage": True}
@@ -456,6 +472,9 @@ class UsageTap:
         """
         if self._closed:
             return
+        if self._buffer:
+            self._scan(self._buffer)
+            self._buffer = b""
         self._closed = True
 
         prompt, completion, total = self.totals

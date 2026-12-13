@@ -17,7 +17,7 @@ import re
 import time
 import uuid
 
-from typing import Optional
+from typing import Any, Dict, Optional
 
 # Per-request wall-clock start, in ``time.time()`` seconds.  ``None`` means
 # "this context has not handled a request attempt yet" - readers must treat it
@@ -30,6 +30,18 @@ request_start_time: "contextvars.ContextVar[Optional[float]]" = (
 #: support ticket can all be pointed at the same request.
 request_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
     "llm_router_request_id", default=None
+)
+
+#: The MCP tool-name mapping of the request in flight: flat tool name ->
+#: ``[namespace, original name]``.  Set by the endpoint when a utils plugin
+#: (``codex_mcp_compat`` in llm-router-plugins) flattens the namespaced MCP
+#: tools of a Responses API request, read by the response side - the
+#: endpoint's non-streaming restore and the stream filter - and cleared by
+#: :func:`start_request`, so a worker thread reused across requests never
+#: carries one request's mapping into the next.  ``None`` means this request
+#: carried no namespace tools.
+mcp_tool_mapping: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = (
+    contextvars.ContextVar("llm_router_mcp_tool_mapping", default=None)
 )
 
 #: Longest accepted request id, in characters.  Generous next to a UUID, and
@@ -136,6 +148,7 @@ def start_request(now: Optional[float] = None) -> float:
     """
     started = time.time() if now is None else now
     request_start_time.set(started)
+    clear_mcp_tool_mapping()
     return started
 
 
@@ -168,3 +181,54 @@ def request_deadline_exceeded(
     if start is None:
         return False
     return (time.time() if now is None else now) - start >= deadline_seconds
+
+
+def set_mcp_tool_mapping(mapping: Optional[Dict[str, Any]]) -> None:
+    """
+    Keep the MCP tool mapping of this request in the request scope.
+
+    The endpoint calls it with the mapping a utils plugin stashed under
+    :data:`~llm_router_lib.data_models.constants
+    .MCP_TOOL_MAPPING_PAYLOAD_KEY`, right after the utils pipeline ran.
+    Setting is sticky - only a truthy mapping is ever written, and
+    :func:`start_request` clears the slot for the next request - so a
+    failover replay that re-enters the pipeline cannot drop the mapping the
+    response side still needs.
+
+    Parameters
+    ----------
+    mapping : Optional[Dict[str, Any]]
+        The plain mapping ``{flat_name: [namespace, original_name]}``.
+    """
+
+    mcp_tool_mapping.set(mapping)
+
+
+def get_mcp_tool_mapping() -> Optional[Dict[str, Any]]:
+    """
+    Return the MCP tool mapping of this request, or ``None``.
+
+    ``None`` means the request carried no namespace tools (or none was
+    resolved yet) - readers treat it as "nothing to restore", never as an
+    error.
+
+    Returns
+    -------
+    Optional[Dict[str, Any]]
+        The mapping, or ``None``.
+    """
+
+    return mcp_tool_mapping.get()
+
+
+def clear_mcp_tool_mapping() -> None:
+    """
+    Drop the MCP tool mapping of the request in flight.
+
+    Called by :func:`start_request` for every fresh request; a provider
+    failover re-enters the endpoint pipeline without it, because the retries
+    of one request are not new requests and the mapping spans the whole
+    chain.
+    """
+
+    mcp_tool_mapping.set(None)
