@@ -384,13 +384,14 @@ Requires the `llm-router-plugins` package. When `LLM_ROUTER_UTILS_PLUGINS_PIPELI
 `codex_mcp_compat` (listed after the routing plugins), the plugin flattens the `type: "namespace"` tool groups a Codex CLI
 session with MCP servers carries into the flat `type: "function"` definitions a local backend understands, stashes the
 flat → (namespace, name) mapping for the responses endpoint, and the endpoint restores the `function_call` identities
-on the way back. The plugin loads with the pipeline but stays inert until the master switch is on; both variables are
-read once at plugin construction. Booleans accept `1/0`, `true/false`, `yes/no`, `on/off`.
+on the way back. Listing the plugin turns the layer on; both variables are read once at plugin
+construction, and the construction logs the resolved state. `LLM_ROUTER_CODEX_MCP_ENABLED` is the
+off switch. Booleans accept `1/0`, `true/false`, `yes/no`, `on/off`.
 
-| Variable                          | Default | Description                                                                                                            |
-|-----------------------------------|---------|------------------------------------------------------------------------------------------------------------------------|
-| `LLM_ROUTER_CODEX_MCP_ENABLED`    | `false` | Master switch of the flatten/restore layer. An unrecognized value is logged and read as off.                           |
-| `LLM_ROUTER_CODEX_MCP_SEPARATOR`  | `__`    | The join between a namespace and a tool name when flattening, e.g. `_` for `docs_search`. Blank falls back to `__`.    |
+| Variable                          | Default  | Description                                                                                                            |
+|-----------------------------------|----------|------------------------------------------------------------------------------------------------------------------------|
+| `LLM_ROUTER_CODEX_MCP_ENABLED`    | `true`   | Off switch — the layer runs whenever the pipeline lists the plugin. An unrecognized value is logged and read as on.     |
+| `LLM_ROUTER_CODEX_MCP_SEPARATOR`  | `__`     | The join between a namespace and a tool name when flattening, e.g. `_` for `docs_search`. Blank falls back to `__`.    |
 
 Full plugin documentation (the flatten/restore library, the mapping contract with the router and the verification recipe):
 [`llm_router_plugins/utils/codex_mcp/README.md`](https://github.com/radlab-dev-group/llm-router-plugins/blob/main/llm_router_plugins/utils/codex_mcp/README.md)
