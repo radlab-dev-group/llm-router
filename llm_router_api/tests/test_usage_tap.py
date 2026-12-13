@@ -92,7 +92,11 @@ class _Response:
     def iter_lines(self, **kwargs: Any) -> Iterator[bytes]:
         return iter(self._lines)
 
-    def iter_content(self, chunk_size: int = 1, **kwargs: Any) -> Iterator[bytes]:
+    def iter_content(
+        self, chunk_size: Optional[int] = 1, **kwargs: Any
+    ) -> Iterator[bytes]:
+        if chunk_size is None:
+            return iter(self._lines)
         return iter(_chunks(b"".join(self._lines), chunk_size))
 
 
@@ -188,6 +192,34 @@ class TestExtractUsage:
     def test_openai_wins_over_ollama(self):
         obj = {"usage": {"prompt_tokens": 11}, "prompt_eval_count": 999}
         assert extract_usage(obj) == (11, None, None)
+
+    def test_responses_api_completed_nested_usage(self):
+        obj = {
+            "type": "response.completed",
+            "sequence_number": 7,
+            "response": {
+                "id": "resp_1",
+                "object": "response",
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 45,
+                    "total_tokens": 165,
+                },
+            },
+        }
+        assert extract_usage(obj) == (120, 45, 165)
+
+    def test_responses_api_incomplete_nested_usage(self):
+        obj = {
+            "type": "response.incomplete",
+            "response": {"usage": {"input_tokens": 80, "output_tokens": 10}},
+        }
+        assert extract_usage(obj) == (80, 10, None)
+
+    def test_responses_api_null_nested_usage(self):
+        obj = {"type": "response.created", "response": {"usage": None}}
+        assert extract_usage(obj) == (None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -351,6 +383,32 @@ class TestClose:
         tap.feed(b'data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n')
         tap.close()
 
+    def test_responses_api_sse_stream_reports_nested_usage(self):
+        reporter = _Reporter()
+        tap = _tap(reporter)
+        tap.feed(
+            b"event: response.created\n"
+            b'data: {"type":"response.created","response":{"id":"resp_1"}}\n\n'
+            b"event: response.output_text.delta\n"
+            b'data: {"type":"response.output_text.delta","delta":"hi"}\n\n'
+            b"event: response.completed\n"
+            b'data: {"type":"response.completed","response":{"id":"resp_1",'
+            b'"status":"completed","usage":{"input_tokens":250,'
+            b'"output_tokens":50,"total_tokens":300}}}\n\n'
+        )
+        tap.close()
+        assert reporter.calls == [(250, 50)]
+
+    def test_close_flushes_trailing_line_without_newline(self):
+        reporter = _Reporter()
+        tap = _tap(reporter)
+        tap.feed(
+            b'data: {"type":"response.completed",'
+            b'"response":{"usage":{"input_tokens":15,"output_tokens":5}}}'
+        )
+        tap.close()
+        assert reporter.calls == [(15, 5)]
+
 
 # ---------------------------------------------------------------------------
 # prepare_payload — asking the provider for the numbers.
@@ -417,6 +475,14 @@ class TestPreparePayload:
         )
         assert prepared is payload
         assert prepared["stream_options"]["include_usage"] is False
+
+    def test_responses_payload_with_input_is_left_alone(self):
+        payload = {"model": "gpt-4o", "input": "hello", "stream": True}
+        prepared = _tap(api_type="openai", inject_usage=True).prepare_payload(
+            payload
+        )
+        assert prepared is payload
+        assert "stream_options" not in prepared
 
 
 # ---------------------------------------------------------------------------
@@ -567,3 +633,133 @@ class TestBuild:
         assert tap is not None
         payload = {"model": "gpt-4o", "stream": True}
         assert tap.prepare_payload(payload) is payload
+
+    def test_llamacpp_chat_gets_injecting_tap(self):
+        tap = UsageTap.build(_Endpoint(), _Provider("llama.cpp"))
+        assert tap is not None
+        assert tap._inject is True
+
+    def test_responses_endpoint_does_not_inject_stream_options(self):
+        class _ResponsesEndpoint(_Endpoint):
+            name = "v1/responses"
+
+        tap = UsageTap.build(_ResponsesEndpoint(), _Provider("openai"))
+        assert tap is not None
+        assert tap._inject is False
+        payload = {"model": "gpt-4o", "input": "hi", "stream": True}
+        assert tap.prepare_payload(payload) is payload
+
+    def test_routed_auto_codex_responses_stream_records_cost_and_model(
+        self, monkeypatch
+    ):
+        """End-to-end: ``auto_codex`` routed on ``/v1/responses`` is accounted."""
+        import llm_router_api.core.usage as usage_module
+        from llm_router_api.core.model_handler import ApiModel
+        from llm_router_api.core.pricing import ProviderPricing
+        from llm_router_api.core.usage import TokenUsageLedger
+        from llm_router_api.endpoints.builtin.openai import (
+            OpenAIResponsesV1Handler,
+        )
+
+        ledger = TokenUsageLedger(redis_client=None)
+        monkeypatch.setattr(usage_module, "_LEDGER", ledger)
+
+        routed_provider = ApiModel(
+            id="qwen-70",
+            name="qwen/Qwen4-35B-A3B-Uncensored",
+            api_host="http://127.0.0.1:7000",
+            api_type="llama.cpp",
+            api_token="",
+            input_size=256000,
+            model_path="qwen/Qwen4-35B-A3B-Uncensored",
+            pricing=ProviderPricing(input_per_mtok=0.06, output_per_mtok=0.39),
+        )
+
+        class _ModelHandler:
+            api_model_config = None
+
+            def get_model_provider(self, model_name, options=None, fake=False):
+                assert model_name == "qwen/Qwen4-35B-A3B-Uncensored"
+                return routed_provider
+
+            def put_model_provider(self, model_name, provider, options=None):
+                return None
+
+        class _RoutingPipeline:
+            def apply(self, payload, model_config=None):
+                out = dict(payload)
+                if out.get("model") == "auto_codex":
+                    out["model"] = "qwen/Qwen4-35B-A3B-Uncensored"
+                    out["routing"] = {"plugin": "agentic_routing_codex"}
+                return out
+
+        sse_stream = _Response(
+            b"event: response.created\n"
+            b'data: {"type":"response.created","response":{"id":"resp_1"}}\n\n',
+            b"event: response.completed\n"
+            b'data: {"type":"response.completed","response":{"id":"resp_1",'
+            b'"status":"completed","usage":{"input_tokens":1000,'
+            b'"output_tokens":500,"total_tokens":1500}}}\n\n',
+        )
+
+        class _Session:
+            def __init__(self):
+                self.captured_json = None
+
+            def post(self, url, json=None, timeout=None, stream=None, headers=None):
+                self.captured_json = json
+                return sse_stream
+
+        session = _Session()
+        monkeypatch.setattr(
+            "llm_router_api.core.stream_handler.get_http_session",
+            lambda: session,
+        )
+
+        ep = OpenAIResponsesV1Handler(model_handler=_ModelHandler())
+        ep._utils_pipeline = _RoutingPipeline()
+
+        chunks = list(
+            ep.run_ep({"model": "auto_codex", "input": "fix bug", "stream": True})
+        )
+        assert b"response.completed" in b"".join(chunks)
+        assert "stream_options" not in session.captured_json
+        assert session.captured_json["model"] == "qwen/Qwen4-35B-A3B-Uncensored"
+
+        snap = ledger.snapshot(with_models=True)
+        assert snap["requests"] == 1
+        assert snap["input_tokens"] == 1000
+        assert snap["output_tokens"] == 500
+        assert snap["total_tokens"] == 1500
+        assert snap["cost_usd"] > 0
+        assert [row["model"] for row in snap["by_model"]] == [
+            "qwen/Qwen4-35B-A3B-Uncensored"
+        ]
+
+    def test_utils_pipeline_syncs_model_name_after_routing(self):
+        from llm_router_api.endpoints.builtin.openai import (
+            OpenAIResponsesV1Handler,
+        )
+
+        class _RoutingPipeline:
+            def apply(self, payload, model_config=None):
+                out = dict(payload)
+                if out.get("model") == "auto_codex":
+                    out["model"] = "qwen/Qwen4-35B-A3B-Uncensored"
+                    out["routing"] = {"plugin": "agentic_routing_codex"}
+                return out
+
+        ep = OpenAIResponsesV1Handler()
+        ep._utils_pipeline = _RoutingPipeline()
+
+        routed = ep._run_utils_plugins(
+            {"model_name": "auto_codex", "input": "hello"}
+        )
+        assert routed["model"] == "qwen/Qwen4-35B-A3B-Uncensored"
+        assert routed["model_name"] == "qwen/Qwen4-35B-A3B-Uncensored"
+        assert ep._model_name_from_params_or_model(routed) == (
+            "qwen/Qwen4-35B-A3B-Uncensored"
+        )
+
+        unrouted = ep._run_utils_plugins({"model_name": "plain-model"})
+        assert unrouted == {"model_name": "plain-model"}

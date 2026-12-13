@@ -1015,7 +1015,23 @@ class EndpointI(SecureEndpointI, abc.ABC):
         if _handler and _handler.api_model_config:
             _cfg = _handler.api_model_config.safe_active_models_config
 
-        return self._utils_pipeline.apply(payload, model_config=_cfg)
+        injected_model = False
+        if (
+            isinstance(payload, dict)
+            and "model" not in payload
+            and isinstance(payload.get("model_name"), str)
+        ):
+            payload["model"] = payload["model_name"]
+            injected_model = True
+
+        result = self._utils_pipeline.apply(payload, model_config=_cfg)
+        if isinstance(result, dict):
+            if "routing" in result and "model" in result:
+                if "model_name" in result:
+                    result["model_name"] = result["model"]
+            elif injected_model:
+                result.pop("model", None)
+        return result
 
     # ------------------------------------------------------------------
     # Parameter validation and helper methods
