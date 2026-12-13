@@ -1,8 +1,13 @@
 {
+  "$schema": "../schemas/models-config.schema.json",
   "google_models": {
     "google/gemma-3-12b-it": {
       "providers": [
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "gemma3_12b-vllm-X:7000",
           "api_host": "http://xxx.xxx.xxx.xxx:7000/",
           "api_token": "",
@@ -15,6 +20,10 @@
           "nworkers": 4
         },
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "gemma3_12b-vllm-X:7001",
           "api_host": "http://xxx.xxx.xxx.xxx:7001/",
           "api_token": "",
@@ -32,6 +41,10 @@
     "google/gemini-2.5-flash-lite": {
       "providers": [
         {
+          "pricing": {
+            "input": 0.1,
+            "output": 0.4
+          },
           "id": "google_gemini_2_5-flash-lite",
           "api_host": "https://generativelanguage.googleapis.com/v1beta/openai/",
           "api_token": "YOUR_API_TOKEN",
@@ -59,6 +72,10 @@
           "provider_options": {
             "project": "YOUR_GCP_PROJECT_ID",
             "region": "europe-central2"
+          },
+          "pricing": {
+            "input": 0.3,
+            "output": 2.5
           }
         }
       ]
@@ -68,6 +85,10 @@
     "aws/claude-sonnet-4": {
       "providers": [
         {
+          "pricing": {
+            "input": 3.0,
+            "output": 15.0
+          },
           "id": "bedrock-claude-sonnet-4",
           "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
           "api_token": "",
@@ -86,6 +107,9 @@
     "aws/titan-embed-text-v2": {
       "providers": [
         {
+          "pricing": {
+            "input": 0.02
+          },
           "id": "bedrock-titan-embed-v2",
           "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
           "api_token": "",
@@ -106,6 +130,10 @@
     "azure/gpt-4o-azure": {
       "providers": [
         {
+          "pricing": {
+            "input": 2.5,
+            "output": 10.0
+          },
           "id": "azure-gpt4o-1",
           "api_host": "https://YOUR-RESOURCE.openai.azure.com",
           "api_token": "YOUR_AZURE_API_KEY",
@@ -126,6 +154,10 @@
     "openai/gpt-3.5-turbo-0125": {
       "providers": [
         {
+          "pricing": {
+            "input": 0.5,
+            "output": 1.5
+          },
           "id": "openai-gpt3_5-t-0125",
           "api_host": "https://api.openai.com",
           "api_token": "YOUR_API_TOKEN",
@@ -141,6 +173,10 @@
     "gpt-oss:120b": {
       "providers": [
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "gpt-oss-120b-ollama-Z:11434",
           "api_host": "http://xxx.xxx.xxx.xxx:11434",
           "api_token": "",
@@ -159,12 +195,84 @@
     "nomic-embed-text": {
       "providers": [
         {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
           "id": "nomic-embed-text-ollama-X",
           "api_host": "http://xxx.xxx.xxx.xxx:11434",
           "api_token": "",
           "api_type": "ollama",
           "input_size": 2048,
           "is_embedding": true
+        }
+      ]
+    }
+  },
+  "mock_models": {
+    "mock/echo": {
+      "providers": [
+        {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
+          "id": "mock-echo",
+          "api_host": "mock://local",
+          "api_token": "",
+          "api_type": "mock",
+          "input_size": 32000,
+          "model_path": "mock/echo",
+          "keep_alive": null,
+          "tool_calling": false,
+          "nworkers": 4
+        }
+      ]
+    },
+    "mock/echo-slow": {
+      "providers": [
+        {
+          "pricing": {
+            "input": 0.0,
+            "output": 0.0
+          },
+          "id": "mock-echo-slow",
+          "api_host": "mock://local",
+          "api_token": "",
+          "api_type": "mock",
+          "input_size": 32000,
+          "model_path": "mock/echo-slow",
+          "keep_alive": null,
+          "tool_calling": false,
+          "nworkers": 2,
+          "provider_options": {
+            "mock": {
+              "reply": "The router answered this one itself.",
+              "chunks": 6,
+              "latency_ms": 400
+            }
+          }
+        }
+      ]
+    },
+    "mock/embed": {
+      "providers": [
+        {
+          "pricing": {
+            "input": 0.0
+          },
+          "id": "mock-embed",
+          "api_host": "mock://local",
+          "api_token": "",
+          "api_type": "mock",
+          "input_size": 8192,
+          "model_path": "mock/embed",
+          "is_embedding": true,
+          "provider_options": {
+            "mock": {
+              "dimensions": 32
+            }
+          }
         }
       ]
     }
@@ -188,6 +296,11 @@
     ],
     "qwen_models": [
       "nomic-embed-text"
+    ],
+    "mock_models": [
+      "mock/echo",
+      "mock/echo-slow",
+      "mock/embed"
     ]
   }
 }

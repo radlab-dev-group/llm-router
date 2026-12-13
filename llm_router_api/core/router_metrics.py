@@ -19,6 +19,7 @@ B. Pipeline / Request Funnel -----------
 
 C. Token Usage -------------------------
     * ``llm_router_tokens_total``  – token usage (input/output) per model
+    * ``llm_router_cost_usd_total``  – estimated cost per model / provider
 
 D. Streaming & Response Format ---------
     * ``llm_router_response_format_total``  – streamed vs non-streamed counts
@@ -146,6 +147,13 @@ class RouterMetrics:
             registry=self._registry,
         )
 
+        self.COST = Counter(
+            "llm_router_cost_usd_total",
+            "Estimated cost (USD) from provider usage and config pricing",
+            ["model_name", "direction", "provider_type", "provider_id"],
+            registry=self._registry,
+        )
+
         # ------------------------------------------------------------------
         # D. Streaming & Response Format
         # ------------------------------------------------------------------
@@ -252,6 +260,31 @@ class RouterMetrics:
         self.TOKENS.labels(
             model_name=model_name, direction=direction, provider_type=provider_type
         ).inc(count)
+
+    def record_cost(
+        self,
+        model_name: str,
+        direction: str,
+        usd: float,
+        provider_type: str = "unknown",
+        provider_id: str = "",
+    ) -> None:
+        """
+        Record the estimated cost of one response.
+
+        The price comes from the provider's ``pricing`` block in
+        ``models-config.json`` (see :mod:`llm_router_api.core.pricing`); a
+        model without one simply never reaches this method, so the absence of
+        a series means "not priced", not "free".
+        """
+        if self._registry is None:
+            return
+        self.COST.labels(
+            model_name=model_name,
+            direction=direction,
+            provider_type=provider_type,
+            provider_id=provider_id,
+        ).inc(usd)
 
     # ------------------------------------------------------------------
     # D. Streaming & format helpers

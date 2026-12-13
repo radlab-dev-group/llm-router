@@ -209,6 +209,21 @@ class FlaskEngine:
         flask_app = Flask(__name__)
         flask_app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BODY_SIZE
 
+        # -- REQUEST CORRELATION --------------------------------------------
+        # First, so that every other hook (auth, Prometheus) and every log
+        # line it produces already knows which request it belongs to.
+        from llm_router_api.core.tracing import install_request_context
+
+        install_request_context(flask_app)
+
+        # -- TRACING (optional) ---------------------------------------------
+        # Spans only.  LLM_ROUTER_TRACING is off by default, the SDK is not a
+        # dependency, and a missing one costs nothing but the spans — so this
+        # is allowed to fail quietly.
+        from llm_router_api.core.tracing import init_tracing
+
+        init_tracing()
+
         # -- AUTH ENABLED CHECK -------------------------------------------
         self._auth_enabled = LLM_ROUTER_AUTH_ENABLED
 

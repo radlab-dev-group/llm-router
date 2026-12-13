@@ -16,6 +16,8 @@ os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 import pytest  # noqa: E402
 
+from typing import Any, Dict  # noqa: E402
+
 from llm_router_api.core.model_config import ApiModelConfig  # noqa: E402
 
 
@@ -25,21 +27,38 @@ def _write_config(tmp_path, payload) -> str:
     return str(path)
 
 
+def _provider(provider_id: str, **extra: Any) -> Dict[str, Any]:
+    """
+    A provider whose shape the file allows: an id, an api type, an address.
+
+    The tests below are about the loader's own rules, so every provider is a
+    complete one — a bare ``{"id": ...}`` would be rejected for its shape
+    before the rule under test ever ran.
+    """
+    cfg: Dict[str, Any] = {
+        "id": provider_id,
+        "api_type": "vllm",
+        "api_host": "http://provider.local:7000",
+    }
+    cfg.update(extra)
+    return cfg
+
+
 class TestValidConfig:
     def test_active_models_and_configs(self, tmp_path):
         path = _write_config(
             tmp_path,
             {
                 "active_models": {"openapi": ["m1"], "vllm": ["m2"]},
-                "openapi": {"m1": {"providers": [{"id": "p1"}]}},
-                "vllm": {"m2": {"providers": [{"id": "p2"}]}},
+                "openapi": {"m1": {"providers": [_provider("p1")]}},
+                "vllm": {"m2": {"providers": [_provider("p2")]}},
             },
         )
         config = ApiModelConfig(path)
         assert config.active_models == {"openapi": ["m1"], "vllm": ["m2"]}
         assert config.models_configs == {
-            "m1": {"providers": [{"id": "p1"}]},
-            "m2": {"providers": [{"id": "p2"}]},
+            "m1": {"providers": [_provider("p1")]},
+            "m2": {"providers": [_provider("p2")]},
         }
 
     def test_empty_active_models_yields_empty(self, tmp_path):
@@ -54,8 +73,8 @@ class TestValidConfig:
             {
                 "active_models": {"openapi": ["m1", "m2"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "a"}]},
-                    "m2": {"providers": [{"id": "b"}]},
+                    "m1": {"providers": [_provider("a")]},
+                    "m2": {"providers": [_provider("b")]},
                 },
             },
         )
@@ -92,8 +111,8 @@ class TestErrorPaths:
             {
                 "active_models": {"openapi": ["m1", "m2"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "dup"}, {"id": "other"}]},
-                    "m2": {"providers": [{"id": "dup"}]},
+                    "m1": {"providers": [_provider("dup"), _provider("other")]},
+                    "m2": {"providers": [_provider("dup")]},
                 },
             },
         )
@@ -112,9 +131,9 @@ class TestFallbackModelValidation:
             {
                 "active_models": {"openapi": ["m1", "m2", "m3"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "p1"}], "fallback_model": "m2"},
-                    "m2": {"providers": [{"id": "p2"}], "fallback_model": "m3"},
-                    "m3": {"providers": [{"id": "p3"}]},
+                    "m1": {"providers": [_provider("p1")], "fallback_model": "m2"},
+                    "m2": {"providers": [_provider("p2")], "fallback_model": "m3"},
+                    "m3": {"providers": [_provider("p3")]},
                 },
             },
         )
@@ -129,7 +148,7 @@ class TestFallbackModelValidation:
             {
                 "active_models": {"openapi": ["m1"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "p1"}], "fallback_model": blank}
+                    "m1": {"providers": [_provider("p1")], "fallback_model": blank}
                 },
             },
         )
@@ -146,7 +165,7 @@ class TestFallbackModelValidation:
             {
                 "active_models": {"openapi": ["m1"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "p1"}], "fallback_model": "ghost"}
+                    "m1": {"providers": [_provider("p1")], "fallback_model": "ghost"}
                 },
             },
         )
@@ -159,7 +178,7 @@ class TestFallbackModelValidation:
             {
                 "active_models": {"openapi": ["m1"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "p1"}], "fallback_model": "m1"}
+                    "m1": {"providers": [_provider("p1")], "fallback_model": "m1"}
                 },
             },
         )
@@ -173,9 +192,9 @@ class TestFallbackModelValidation:
             {
                 "active_models": {"openapi": ["m1", "m2", "m3"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "p1"}], "fallback_model": "m2"},
-                    "m2": {"providers": [{"id": "p2"}], "fallback_model": "m3"},
-                    "m3": {"providers": [{"id": "p3"}], "fallback_model": "m1"},
+                    "m1": {"providers": [_provider("p1")], "fallback_model": "m2"},
+                    "m2": {"providers": [_provider("p2")], "fallback_model": "m3"},
+                    "m3": {"providers": [_provider("p3")], "fallback_model": "m1"},
                 },
             },
         )
@@ -191,7 +210,7 @@ class TestFallbackModelValidation:
             {
                 "active_models": {"openapi": ["m1"]},
                 "openapi": {
-                    "m1": {"providers": [{"id": "p1"}], "fallback_model": value}
+                    "m1": {"providers": [_provider("p1")], "fallback_model": value}
                 },
             },
         )

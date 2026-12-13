@@ -245,13 +245,56 @@ against the same model set (each would be blind to the other's occupancy).
 
 ---
 
+### 8. `cheapest`
+
+* **Description:** Every request goes to the provider that charges least for it. The price is read from the provider's own
+  `pricing` block — the same block the cost counter and the usage ledger are computed from — so a model served by a
+  self-hosted vLLM *and* by a hosted API is served by the self-hosted one, every time. No counters, no spread: the price
+  list is the whole policy.
+* **When to use:** When the money is the constraint and the providers are interchangeable. Failover still works — a
+  provider that answers with an error is dropped from the candidates before the strategy is asked again, so a retry lands
+  on the next cheapest.
+* **Implementation:** Implemented in `llm_router_api.core.lb.strategies.cost_aware.CheapestStrategy`.
+
+---
+
+### 9. `cost_weighted`
+
+* **Description:** Traffic is spread over the providers in proportion to how cheap they are. A provider's weight is
+  `clamp(weight) × 1 / (1 + cost / cost_max)`, where `cost` is the estimated price of one request and `cost_max` the
+  dearest estimate among the model's providers. The ratio is dimensionless, so it reads the same whether the fleet is
+  priced in cents or in dollars, and a free provider weighs exactly **twice** as much as the dearest one — a preference,
+  not a monopoly (that is `cheapest`). The configured `weight` multiplies the result, so "this one has twice the GPUs"
+  still says something on top of the price.
+* **When to use:** When cost matters but no provider should be emptied — capacity you are paying for, a warm cache, a
+  contract with a minimum. Uses the same shared selection sequence as `weighted`, so the distribution converges across
+  workers.
+* **Implementation:** Implemented in `llm_router_api.core.lb.strategies.cost_aware.CostWeightedStrategy`.
+
+#### What both of them price
+
+A provider is quoted per **1M tokens** in two directions, and a request costs
+`input_per_mtok × prompt + output_per_mtok × completion`. The strategy is asked *before* the request is sent, so neither
+count is known yet; **1000 prompt / 500 completion** tokens are assumed. Only the *ratio* decides the ranking, so those
+two numbers are a stated assumption rather than a tuned one, and a caller that does know may put `input_tokens` /
+`output_tokens` (or `max_tokens` / `max_completion_tokens` / `max_new_tokens` / `num_predict` for the reply) into the
+request `options` and get the real shape instead. Both directions stay in the comparison on purpose: a provider cheap on
+input and dear on output is not "cheaper" in the abstract.
+
+> **An unpriced provider is priced as the dearest one.** "We do not know what it costs" is not a reason to prefer it,
+> which makes declaring the price the way to be chosen. When *no* provider of a model is priced, both strategies fall
+> back to the uniform distribution instead of guessing. See
+> [💰 `pricing`](MODELS_CONFIG.md#-pricing-price-list) in `MODELS_CONFIG.md`.
+
+---
+
 ## Environments and Redis installation
 
 The connection details for Redis can be configured using environment variables:
 
 | Environment variable          | Default    | Description                                                                                                        |
 |-------------------------------|------------|--------------------------------------------------------------------------------------------------------------------|
-| `LLM_ROUTER_BALANCE_STRATEGY` | `balanced` | Load‑balancing strategy name (e.g., balanced, weighted, dynamic_weighted, first_available, first_available_optim, first_available_optim_nworkers). |
+| `LLM_ROUTER_BALANCE_STRATEGY` | `balanced` | Load‑balancing strategy name (e.g., balanced, weighted, dynamic_weighted, first_available, first_available_optim, first_available_optim_nworkers, cheapest, cost_weighted). |
 | `LLM_ROUTER_REDIS_HOST`       | –          | Hostname of the Redis server (mandatory).                                                                          |
 | `LLM_ROUTER_REDIS_PORT`       | –          | Port of the Redis server (mandatory).                                                                              |
 | `LLM_ROUTER_REDIS_DB`         | `0`        | Optional Redis database index.                                                                                     |

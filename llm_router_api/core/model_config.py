@@ -6,6 +6,8 @@ import json
 
 from typing import Any, Dict, List, Optional
 
+from llm_router_api.core.pricing import ProviderPricing
+
 
 class ApiModelConfig:
     """
@@ -21,6 +23,8 @@ class ApiModelConfig:
         models_configs : Dict[str, Dict]
             Full configuration dictionaries for each active model, built by
             :meth:`_active_models_configuration`.
+        raw_config : Dict
+            The file as it was parsed, kept for the schema check that runs last.
     """
 
     ACTIVE_MODELS_KEY = "active_models"
@@ -54,6 +58,42 @@ class ApiModelConfig:
 
         self._validate_unique_identifiers()
         self._validate_fallback_models()
+        # The file is read once more here rather than threaded through the two
+        # loaders above: the check is the last thing a config has to survive,
+        # and a third read of a small JSON file at startup is cheaper than
+        # changing three signatures for it.
+        self._raw_config = self._try_to_load_config()
+        self._validate_schema()
+
+    def _validate_schema(self) -> None:
+        """
+        Check the file against the JSON Schema of a models config.
+
+        The shape of the whole file, not only of the active models: a typo in a
+        provider of a model that is *not* active is a problem today, when
+        someone activates it, and it is cheaper to find it at load time.
+
+        Raises
+        ------
+        ConfigSchemaError
+            If the file does not have the shape the router needs.  The message
+            lists the problems, each naming the place, and says which variable
+            turns the check off.
+        """
+        from llm_router_api.core.config_schema import (
+            ConfigSchemaError,
+            format_problems,
+            validate_models_config,
+        )
+
+        problems = validate_models_config(self._raw_config)
+        if problems:
+            raise ConfigSchemaError(
+                f"{len(problems)} problem(s) in "
+                f"'{self.models_config_path}' "
+                "(LLM_ROUTER_MODELS_CONFIG_SCHEMA=off to start anyway):\n"
+                f"{format_problems(problems)}"
+            )
 
     def _try_to_load_config(self) -> Dict:
         """
@@ -104,6 +144,13 @@ class ApiModelConfig:
                 model_config = models_json[m_type][m_name]
                 if self.MODEL_PROVIDERS_KEY not in model_config:
                     raise KeyError(f"{m_type}:{m_name} has no providers!")
+                # ``pricing`` is a provider property (each provider of a model
+                # may bill differently); a model-level block is only inherited
+                # by the providers that lack one.  The merge happens here, once,
+                # so everything downstream reads the price off a provider dict —
+                # which is the only shape the load-balancing strategy hands
+                # back at request time.
+                ProviderPricing.inherit_into_model(model_config)
                 models_configuration[m_name] = model_config
         return models_configuration
 

@@ -6,7 +6,7 @@ to interact with a vLLM server that exposes an OpenAI‑compatible REST interfac
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 from llm_router_api.core.api_types.types_i import ApiTypesI
 
@@ -65,10 +65,12 @@ class VLLMConverters:
     Namespace for payload-conversion utilities for vLLM.
     """
 
-    PARAMS_MAPPING_FROM_TO = [
-        ["max_new_tokens", "max_tokens"],
-        ["model_name", "model"],
-        ["language", None],
+    #: vLLM parameter → OpenAI one; ``None`` on the right is a parameter the
+    #: OpenAI payload simply does not carry.
+    PARAMS_MAPPING_FROM_TO: List[Tuple[str, Optional[str]]] = [
+        ("max_new_tokens", "max_tokens"),
+        ("model_name", "model"),
+        ("language", None),
     ]
 
     class Payload:

@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import time
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from llm_router_api.core.auth.policies import builtin as builtin_policies
+from llm_router_api.core.auth.key_store._record_helpers import rotation_grace_open
 from llm_router_api.core.auth.policies.model import (
     EndpointPermission,
     EndpointPolicy,
@@ -42,6 +43,7 @@ _ENDPOINT_PERMISSION_MAP: Dict[str, str] = {
     "get:/": "chat",  # Ollama health endpoint
     "get:/api/ping": "builtin",  # Health‑check
     "get:/api/version": "builtin",  # Router version info
+    "get:/api/usage": "builtin",  # Token usage & cost of the calling key
     "get:/api/tags": "chat",  # Ollama model tags (prefix path)
     "get:/models": "chat",  # OpenAI‑compatible models list
     "get:/v1/models": "chat",  # OpenAI models v1 (not in default public path)
@@ -119,6 +121,7 @@ class PermissionEngine:
         model_name: Optional[str] = None,
         client_ip: Optional[str] = None,
         tokens_used: Optional[int] = None,
+        cost_used: Optional[float] = None,
     ) -> EndpointPermission:
         """
         Return the permission for *key* on *endpoint*.
@@ -141,6 +144,9 @@ class PermissionEngine:
         tokens_used : Optional[int]
             Tokens the key has used this period (budget check). Falls back to
             ``policy.budget_tokens_used`` when ``None``.
+        cost_used : Optional[float]
+            USD the key has spent this period (cost budget check). Falls back
+            to ``policy.budget_cost_used`` when ``None``.
 
         Returns
         -------
@@ -167,7 +173,11 @@ class PermissionEngine:
         policy = self._get_policy(record)
 
         # 3. Master switch + key active + not expired
-        if not policy.is_active or not record.is_active:
+        #    A key rotated away from is still live while its grace window is
+        #    open: the middleware let the request through on that basis, and
+        #    denying it here would close the window at the authorization step
+        #    instead of when it expires.
+        if not policy.is_active or not rotation_grace_open(record):
             return EndpointPermission(method=method, allowed=False)
         if record.expires_at and time.time() > record.expires_at:
             return EndpointPermission(method=method, allowed=False)
@@ -183,12 +193,21 @@ class PermissionEngine:
         ):
             return EndpointPermission(method=method, allowed=False)
 
-        # 6. Monthly token budget (default-deny when set and exceeded)
+        # 6. Monthly budgets (default-deny when set and exceeded).  Two
+        #    independent limits, because tokens and money are not the same
+        #    unit: 1M tokens of a local vLLM cost nothing, 1M of an Opus
+        #    deployment costs $75.  A key may declare either, both, or neither.
         if policy.budget_monthly_tokens is not None:
-            used = (
+            used_tokens = (
                 tokens_used if tokens_used is not None else policy.budget_tokens_used
             )
-            if used >= policy.budget_monthly_tokens:
+            if used_tokens >= policy.budget_monthly_tokens:
+                return EndpointPermission(method=method, allowed=False)
+        if policy.budget_monthly_cost_usd is not None:
+            used_cost = (
+                cost_used if cost_used is not None else policy.budget_cost_used
+            )
+            if used_cost >= policy.budget_monthly_cost_usd:
                 return EndpointPermission(method=method, allowed=False)
 
         # 7. Endpoint-level refinement (model lists, guardrail/masking flags)
@@ -214,6 +233,10 @@ class PermissionEngine:
             requires_guardrail=perm.requires_guardrail,
             requires_masking=perm.requires_masking,
             rate_limit=policy.rate_limit if hasattr(policy, "rate_limit") else 60,
+            budget_monthly_tokens=policy.budget_monthly_tokens,
+            tokens_used=tokens_used,
+            budget_monthly_cost_usd=policy.budget_monthly_cost_usd,
+            cost_used=cost_used,
         )
 
     @staticmethod
@@ -289,6 +312,11 @@ class PermissionEngine:
     def _parse_override(override: dict) -> EndpointPolicy:
         """
         Parse an inline policy override into an EndpointPolicy.
+
+        Every field the named policy carries is read here as well: an override
+        used to be parsed key by key, and anything it did not know about was
+        dropped — so ``policy_override`` could silently *clear* a budget, an
+        IP whitelist or a model whitelist that the named policy had set.
         """
 
         perms = {}
@@ -301,11 +329,24 @@ class PermissionEngine:
         allowed_types = override.get("allowed_types")
         if allowed_types is not None:
             allowed_types = tuple(allowed_types)
+
+        def optional_tuple(name: str) -> Optional[Tuple[str, ...]]:
+            value = override.get(name)
+            return tuple(str(v) for v in value) if value is not None else None
+
+        def optional_number(name: str) -> Optional[float]:
+            value = override.get(name)
+            return None if value is None else float(value)
+
         return EndpointPolicy(
             can_access=override.get("can_access", True),
             allowed_types=allowed_types,
             permissions=perms,
             rate_limit=override.get("rate_limit", 60),
+            ip_whitelist=optional_tuple("ip_whitelist"),
+            model_whitelist=optional_tuple("model_whitelist"),
+            budget_monthly_tokens=override.get("budget_monthly_tokens"),
+            budget_monthly_cost_usd=optional_number("budget_monthly_cost_usd"),
             is_active=override.get("is_active", True),
             metadata=override.get("metadata", {}),
         )

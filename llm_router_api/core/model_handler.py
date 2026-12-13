@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from llm_router_api.core.model_config import ApiModelConfig
 from llm_router_api.core.lb.provider_strategy_facade import ProviderStrategyFacade
+from llm_router_api.core.pricing import ProviderPricing
 from llm_router_api.core.provider_attempts import (
     attempted_provider_ids,
     provider_id,
@@ -55,6 +56,10 @@ class ApiModel:
         ``region`` / ``api_version``).  Carried verbatim into the request
         adapter of the matching ``api_type``; never forwarded to the
         downstream payload.
+    pricing : Optional[ProviderPricing]
+        Optional price list (USD per 1M tokens) of this provider, read from
+        its ``pricing`` block — or inherited from the model's.  ``None`` means
+        the price is unknown, so tokens are counted but no cost is estimated.
     """
 
     id: str
@@ -66,6 +71,7 @@ class ApiModel:
     model_path: Optional[str] = None
     keep_alive: Optional[str] = None
     provider_options: Dict[str, Any] = field(default_factory=dict)
+    pricing: Optional[ProviderPricing] = None
     tool_calling: Optional[bool] = False
     is_embedding: Optional[bool] = False
     lease: Optional[str] = None
@@ -110,6 +116,7 @@ class ApiModel:
             tool_calling=bool(cfg.get("tool_calling", False)),
             is_embedding=bool(cfg.get("is_embedding", False)),
             provider_options=dict(cfg.get("provider_options") or {}),
+            pricing=ProviderPricing.from_config(cfg),
             # Transient worker-slot lease handed over by the load-balancing
             # strategy; it has to survive the round trip through ``as_dict()``
             # so ``put_provider`` can release exactly this slot.
@@ -140,6 +147,11 @@ class ApiModel:
         # Omitted when empty so the dictionary keeps its historical shape.
         if self.provider_options:
             config["provider_options"] = dict(self.provider_options)
+        # Same rule for the price list: it has to survive the round trip
+        # through the load-balancing strategy (see ``__lease`` below), because
+        # the provider comes back as a dict, not as this object.
+        if self.pricing is not None and self.pricing.as_dict():
+            config["pricing"] = self.pricing.as_dict()
         # Carried back to the strategy that acquired it; omitted when there is
         # no lease so the dictionary keeps its historical shape.
         if self.lease:

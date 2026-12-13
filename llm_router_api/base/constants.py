@@ -32,6 +32,14 @@ MODELS_CONFIG_FILE = os.environ.get(
     "resources/configs/models-config.json",
 ).strip()
 
+# JSON Schema the models config is checked against when it is loaded.  The
+# file is also what an editor completes a config against; ``off`` (or any of
+# its synonyms) skips the check, and a path that is not there is not an error.
+MODELS_CONFIG_SCHEMA = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}MODELS_CONFIG_SCHEMA",
+    "resources/schemas/models-config.schema.json",
+).strip()
+
 # Timeout to external models api
 EXTERNAL_API_TIMEOUT = int(
     os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}EXTERNAL_TIMEOUT", 300)
@@ -234,6 +242,32 @@ VERBOSE_MODE = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}VERBOSE")
 # =============================================================================
 # Use Prometheus to collect metrics
 USE_PROMETHEUS = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}USE_PROMETHEUS")
+
+# =============================================================================
+# OpenTelemetry tracing.  Off by default and never a hard dependency: without
+# it the request id, the log stamps and the ``traceparent`` continuation still
+# work — only no spans are recorded.
+TRACING_ENABLED = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING")
+
+# Where the spans go: ``otlp`` (an OTLP/HTTP collector), ``console`` (stdout,
+# for a first look) or ``none`` (a provider that records into nothing, e.g.
+# when a distributor such as ``opentelemetry-instrument`` already set one up).
+TRACING_EXPORTER = (
+    os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING_EXPORTER", "otlp")
+    .strip()
+    .lower()
+)
+
+# OTLP/HTTP traces endpoint used when ``TRACING_EXPORTER`` is ``otlp``.
+TRACING_OTLP_ENDPOINT = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING_OTLP_ENDPOINT",
+    "http://localhost:4318/v1/traces",
+).strip()
+
+# ``service.name`` reported with the spans.
+TRACING_SERVICE_NAME = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}TRACING_SERVICE_NAME", "llm-router"
+).strip()
 
 # =============================================================================
 # Strategy for load balancing when a multi-provider model is available
@@ -462,6 +496,52 @@ LLM_ROUTER_AUTH_ROTATION_GRACE_PERIOD = int(
 
 # Audit integration
 LLM_ROUTER_AUTH_AUDIT = bool_env_value(f"{_DontChangeMe.MAIN_ENV_PREFIX}AUTH_AUDIT")
+
+# =============================================================================
+# TOKEN USAGE & COST
+# =============================================================================
+# MASTER SWITCH — token counting, the per-key ledger and the cost estimate.
+# Default: "true".  Prometheus keeps working either way (the counters are
+# recorded from the same call), but with this off nothing is accumulated per
+# key, so budget_monthly_tokens and /api/usage stay empty.
+USAGE_TRACKING = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_TRACKING", "true"
+).strip().lower() in ("true", "1", "yes", "t")
+
+# Ask OpenAI-compatible providers (and vLLM) for `usage` in a streamed
+# response: they omit it unless the request says stream_options.include_usage.
+# Default: "true".  Turn it off per provider with
+# provider_options.stream_options=false when a server rejects the field.
+STREAM_INCLUDE_USAGE = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}STREAM_INCLUDE_USAGE", "true"
+).strip().lower() in ("true", "1", "yes", "t")
+
+# Lifetime [days] of one usage bucket in Redis.  The bucket name already
+# carries the month (…:{key_id}:{YYYY-MM}), so this only decides how long the
+# recent history stays readable — 40 days keeps the month that just ended.
+USAGE_RETENTION_DAYS = int(
+    os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_RETENTION_DAYS", "40")
+)
+
+# BUDGET RESERVATION — a key with a monthly budget can be overshot by the
+# requests that are in flight: the gate reads the ledger before the request is
+# served, and nothing is added to it until the answer comes back.  With this
+# on, an authenticated request first *holds* a slice of the budget and the
+# ledger counts the hold as spent, so concurrent requests see each other.
+# Default: "true".  It only does anything for a policy that declares
+# budget_monthly_tokens.
+USAGE_BUDGET_RESERVE = os.environ.get(
+    f"{_DontChangeMe.MAIN_ENV_PREFIX}USAGE_BUDGET_RESERVE", "true"
+).strip().lower() in ("true", "1", "yes", "t")
+
+# Tokens one in-flight request holds until it reports, when the request does
+# not say for itself (`max_tokens` / `max_completion_tokens` /
+# `max_new_tokens` / `num_predict`).  It is a placeholder, not a prediction:
+# the hold is settled against the real count when the answer arrives, so this
+# only decides how much of the budget a burst ties up in the meantime.
+BUDGET_RESERVE_TOKENS = int(
+    os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}BUDGET_RESERVE_TOKENS", "4096")
+)
 
 # =============================================================================
 # MONITORING DEFINITIONS

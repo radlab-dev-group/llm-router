@@ -232,7 +232,7 @@ class OpenAIConverters:
         """
 
         @staticmethod
-        def convert_embedding(response: Dict) -> Dict:
+        def convert_embedding(response: Dict[str, Any]) -> Dict[str, Any]:
             """
             Transform an Ollama *embedding* response to OpenAI format.
 
@@ -279,7 +279,7 @@ class OpenAIConverters:
             return _resp
 
         @staticmethod
-        def convert(response: Dict) -> Dict:
+        def convert(response: Dict[str, Any]) -> Dict[str, Any]:
             """
             Convert an Ollama chat response to the OpenAI *Chat Completion* format.
 

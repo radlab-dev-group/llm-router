@@ -50,7 +50,17 @@ def _write_models_config(tmp_path) -> str:
         json.dumps(
             {
                 "active_models": {"openai": ["m1"]},
-                "openai": {"m1": {"providers": [{"id": "p1"}]}},
+                "openai": {
+                    "m1": {
+                        "providers": [
+                            {
+                                "id": "p1",
+                                "api_type": "openai",
+                                "api_host": "http://provider.local:8000",
+                            }
+                        ]
+                    }
+                },
             }
         ),
         encoding="utf-8",

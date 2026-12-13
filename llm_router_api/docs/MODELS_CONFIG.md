@@ -20,9 +20,11 @@ Having a single source of truth for model definitions makes it easy to:
 {
   "<model_type>": {               # e.g. "google_models", "openai_models", "qwen_models"
     "<model_name>": {            # full identifier used by the router, e.g. "google/gemma-3-12b-it"
-      "providers": [ … ],        # primary providers (used for normal traffic)
+      "providers": [ … ],        # primary providers (used for normal traffic);
+                                 # each one may carry its own "pricing" block
       "providers_sleep": [ … ]   # optional low‑priority providers (used when others are busy)
       "fallback_model": "…"      # optional model used when no provider can serve this one
+      "pricing": { … }           # optional price list, inherited by providers without one
     },
     …
   },
@@ -40,6 +42,9 @@ Having a single source of truth for model definitions makes it easy to:
   or overloaded.
 * **`fallback_model`** (optional) – name of another **active** model that takes over when no provider of this model can
   serve the request. See [Fallback model](#-fallback_model-model-level).
+* **`pricing`** (optional) – price list in USD per 1M tokens. It belongs on the **provider** (a model may have
+  several, each billed differently); a model‑level block is inherited by the providers that lack one.
+  See [💰 `pricing`](#-pricing-price-list).
 * **`active_models`** – the only place where a model is marked as *active*. If a model is missing here, the router will
   ignore it even if it is present in the rest of the file.
 
@@ -54,7 +59,7 @@ Having a single source of truth for model definitions makes it easy to:
 | `id`           | `str`                     | Unique identifier for the provider instance (used for logging & selection).                                                         | `"gemma3_12b-vllm-71:7000"`     |
 | `api_host`     | `str`                     | Base URL of the provider API (must include protocol, may contain trailing slash).                                                   | `"http://192.168.100.71:7000/"` |
 | `api_token`    | `str`                     | Authentication token; empty string if not required.                                                                                 | `""`                            |
-| `api_type`     | `str`                     | Type of the backend – determines which concrete `BaseProvider` class is used (`openai`, `vllm`, `ollama`, …).                       | `"vllm"`                        |
+| `api_type`     | `str`                     | Type of the backend – determines which concrete `BaseProvider` class is used (`openai`, `vllm`, `ollama`, …). `mock` answers from the router itself — see [🎭 Mock providers](#-mock-providers-api_type-mock).                       | `"vllm"`                        |
 | `input_size`   | `int` (or numeric string) | Maximum context length the provider accepts. The `ApiModel.from_config` helper converts it to `int`.                                | `4096`                          |
 | `model_path`   | `str`                     | Path or name of the model on the provider side (used by Ollama, vLLM, etc.). May be empty for providers that infer it from the URL. | `"gpt-3.5-turbo-0125"`          |
 | `weight`       | `float`                   | Relative weight for **weighted‑random** load‑balancing strategies. Default `1.0`.                                                   | `0.1`                           |
@@ -62,7 +67,98 @@ Having a single source of truth for model definitions makes it easy to:
 | `keep_alive`   | `str`                     | Optional keep‑alive duration (e.g. `"35m"`). Empty or `null` means the provider is not kept alive.                                  | `"35m"`                         |
 | `tool_calling` | `bool`                    | Whether the provider supports tool‑calling (function calling).                                                                      | `true`                          |
 | `is_embedding` | `bool`                    | Whether the model is an embedding model (determines use of embedding endpoints).                                                    | `true`                          |
-| `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
+| `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. For `mock`: `reply`, `prompt_tokens`, `completion_tokens`, `chunks`, `latency_ms`, `dimensions` — see [🎭 Mock providers](#-mock-providers-api_type-mock). Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
+| `pricing`      | `object` (optional)    | Price list **of this provider**, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. It sits on the provider because a model is usually served by several of them and each bills differently; a model‑level block is inherited by the providers that lack one. Keys: `input`, `output` (either may be omitted, e.g. for embedding models) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
+
+### 💰 `pricing` (price list)
+
+The cost of a request is `tokens / 1_000_000 * price`, per direction, and the block
+belongs **on the provider**. A model is normally served by several of them and each
+one bills differently — an API key with a published price, a reserved‑capacity
+contract, an EU deployment at a premium, a self‑hosted box at zero — and the router
+bills the provider that *actually answered*, so a failover leg to a cheaper provider
+is cheaper in the numbers too. Pricing the model instead would only ever price
+the average of its providers.
+
+```json
+{
+  "aws_models": {
+    "aws/claude-sonnet-4": {
+      "providers": [
+        {
+          "id": "bedrock-us",
+          "api_type": "bedrock",
+          "api_host": "https://bedrock-runtime.us-east-1.amazonaws.com",
+          "pricing": { "input": 3.0, "output": 15.0 }
+        },
+        {
+          "id": "bedrock-eu",
+          "api_type": "bedrock",
+          "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
+          "pricing": { "input": 3.3, "output": 16.5 }
+        }
+      ],
+      "providers_sleep": [
+        {
+          "id": "vertex-cache",
+          "api_type": "vertex_ai",
+          "api_host": "https://europe-central2-aiplatform.googleapis.com",
+          "pricing": { "input": 0.3, "output": 2.5 }
+        }
+      ]
+    }
+  }
+}
+```
+
+* **The provider's own block wins.** Nothing is merged into it — it replaces the
+  price list wholesale, direction by direction.
+* **A model‑level block is the shorthand**, not the requirement: `"pricing": {…}`
+  next to `providers` is inherited by every provider that does not state its own
+  (both `providers` and `providers_sleep`). Use it when all of them cost the same;
+  it never overrides a provider that does.
+* **The two shipped example configs price every provider**, so adding a provider to
+  a model means copying the block — a new provider with no price would otherwise
+  report tokens and no cost.
+
+Notes worth knowing:
+
+* **Units are per 1M tokens**, not per token — the config stays readable and
+  matches the published price lists.
+* **`0` is a price.** A self‑hosted vLLM/Ollama provider is *priced at zero*, so
+  it emits `llm_router_cost_usd_total` with the value `0` and shows up in the
+  ledger as `$0.0000`. An absent block is different: no cost series at all.
+* **One direction is enough.** An embedding model has no completion tokens, so
+  `"pricing": { "input": 0.02 }` is complete — the missing direction contributes
+  nothing rather than being an error.
+* **The price also routes.** The `cheapest` and `cost_weighted` load-balancing
+  strategies pick a provider from exactly this block, and a provider with no price
+  is weighted as the dearest one of its model — so declaring it is what gets a
+  provider chosen. See [LB_STRATEGIES.md](LB_STRATEGIES.md).
+* **A price list is not validated against the provider.** A typo in the config is
+  a wrong invoice, so copy the numbers from the provider's price page and put them
+  next to the provider they were published for.
+* **Where the numbers end up:** `llm_router_cost_usd_total{model_name, direction,
+  provider_type, provider_id}` for the aggregates, the per‑key ledger in Redis
+  (`GET /api/usage`, `llm-router usage show`) for "what did this key spend this
+  month", and `budget_monthly_tokens` in an auth policy for the gate. See
+  [ROUTING_METRICS.md](ROUTING_METRICS.md) and
+  [AUTHENTICATION.md](AUTHENTICATION.md).
+
+Prices used by the two shipped example configs (December 2025 / January 2026
+public price lists, USD per 1M tokens — **check your own region and contract**):
+
+| Model                                   | Input | Output | Source                                    |
+|-----------------------------------------|-------|--------|-------------------------------------------|
+| `gemini-2.5-flash-lite`                 | 0.10  | 0.40   | Google AI Studio pricing                  |
+| `gemini-3.1-flash-lite-preview`         | 0.25  | 1.50   | Google AI Studio pricing                  |
+| `gemini-2.5-flash` (Vertex)             | 0.30  | 2.50   | Vertex AI pricing                         |
+| `claude-sonnet-4`                       | 3.00  | 15.00  | Anthropic pricing                         |
+| `claude-4-opus`                         | 15.00 | 75.00  | Anthropic pricing                         |
+| `gpt-4o` (Azure OpenAI, global)         | 2.50  | 10.00  | Azure OpenAI pricing (EU: 2.75 / 11.00)   |
+| `gpt-3.5-turbo-0125`                    | 0.50  | 1.50   | OpenAI pricing                            |
+| `titan-embed-text-v2`                   | 0.02  | –      | Bedrock pricing (input only)              |
+| self‑hosted `vllm` / `ollama` / `llama.cpp` | 0.00 | 0.00 | your electricity bill                     |
 
 ### 🛟 `fallback_model` (model level)
 
@@ -493,6 +589,110 @@ resolved from the runtime (the example uses client credentials; the same
 }
 ```
 
+### 🎭 Mock providers (`api_type: mock`)
+
+A provider that has **no host**: it answers from the router itself. That is what
+makes the router testable end to end without an LLM behind it — routing, the
+load‑balancing strategies, the auth policies, the token ledger, the cost
+estimate and the streaming path can all be exercised against a provider that is
+always up, always answers in a known shape and reports usage it decided in
+advance.
+
+It is registered like any other api type (`mock`), so it takes part in every
+strategy, and the health monitor records it as **available without a ping** —
+there is no address to probe, and probing one would only report it unreachable
+for lack of one.
+
+```json
+{
+  "mock_models": {
+    "mock/echo": {
+      "providers": [
+        {
+          "pricing": { "input": 0.0, "output": 0.0 },
+          "id": "mock-echo",
+          "api_host": "mock://local",
+          "api_token": "",
+          "api_type": "mock",
+          "input_size": 32000,
+          "model_path": "mock/echo",
+          "keep_alive": null,
+          "tool_calling": false,
+          "nworkers": 4
+        }
+      ]
+    },
+    "mock/echo-slow": {
+      "providers": [
+        {
+          "id": "mock-echo-slow",
+          "api_host": "mock://local",
+          "api_type": "mock",
+          "input_size": 32000,
+          "model_path": "mock/echo-slow",
+          "nworkers": 2,
+          "provider_options": {
+            "mock": { "reply": "The router answered this one itself.", "chunks": 6, "latency_ms": 400 }
+          }
+        }
+      ]
+    },
+    "mock/embed": {
+      "providers": [
+        {
+          "id": "mock-embed",
+          "api_host": "mock://local",
+          "api_type": "mock",
+          "input_size": 8192,
+          "model_path": "mock/embed",
+          "is_embedding": true,
+          "provider_options": { "mock": { "dimensions": 32 } }
+        }
+      ]
+    }
+  },
+  "active_models": {
+    "mock_models": ["mock/echo", "mock/echo-slow", "mock/embed"]
+  }
+}
+```
+
+What it answers with is configured per provider, under `provider_options.mock`.
+Every key is optional — a provider with no `mock` block at all still answers:
+
+| `provider_options.mock` key | Default | Meaning |
+|-----------------------------|---------|---------|
+| `reply`                     | the last `user` message, echoed | What the answer says. A resolved prompt (`prompt_str`) is echoed when there is no user message. |
+| `prompt_tokens`             | estimated from the request | The input count of `usage`. |
+| `completion_tokens`         | estimated from the answer | The output count of `usage`. |
+| `chunks`                    | `4` | How many deltas a streamed answer is cut into. |
+| `latency_ms`                | `0` | Think time, spread over the frames and capped at `60000` ms — enough to make a timeout or a latency graph interesting. |
+| `dimensions`                | `16` | Length of an embedding vector. |
+
+* **The shape.** `chat.completion` for a chat model, an embeddings body for a
+  provider with `is_embedding: true`, SSE frames for `stream: true`. The wire
+  format is OpenAI's, so a caller that cannot tell a mock provider from a real
+  OpenAI‑compatible one is the point. `system_fingerprint` is `llm-router-mock`.
+* **The counts.** Not declared, they are estimated at four characters per token.
+  The point is a number that moves with the text, so the ledger, the budget and
+  the cost of a request have something real to chew on rather than a constant.
+* **Streaming.** The answer is cut on word boundaries into `chunks` deltas —
+  each piece keeps the whitespace that followed it, so the deltas concatenate
+  back to the answer — then a `finish_reason: "stop"` frame, then a frame
+  carrying `usage`, then `data: [DONE]`. The usage sits in the last frame
+  exactly where a real provider puts it, so the usage tap that reads the raw
+  bytes of a stream finds it and a mocked stream lands in the ledger like a
+  real one.
+* **The vector.** An embedding is derived from the text (`sha256`, unit
+  length), so the same input always yields the same vector and two different
+  inputs differ — enough for a caller that computes a similarity or a semantic
+  route.
+* **Nothing is dialled.** The transport asks the api type whether a provider
+  answers without a host before it builds a URL, signs a header or opens a
+  socket. `keep_alive` does not apply either.
+
+---
+
 ### `active_models` section
 
 ```json
@@ -519,6 +719,63 @@ resolved from the runtime (the example uses client credentials; the same
 * Only the models listed here are loaded by `ApiModelConfig._read_active_models()` and later exposed by `ModelHandler`.
 
 ---  
+
+## ✅ The shape of the file
+
+The fields above are described in this document; the file is also **written down and checked**, and the check runs in
+two places that share one implementation.
+
+### 📐 The JSON Schema
+
+`resources/schemas/models-config.schema.json` (draft 2020‑12) says which keys exist, which are required, and what a
+*count* is (`input_size`, `nworkers`, `mock.chunks`) — a number, or a numeric string, because the loader converts
+either.  A config names the schema in its first line, which is what makes an editor check it while it is edited:
+
+```json
+{
+  "$schema": "../schemas/models-config.schema.json",
+  "google_models": { … }
+}
+```
+
+The schema is the **structure**: types, required keys, ranges.  `llm-router config merge` carries the pointer over, so a
+merged config is still checked while it is edited.
+
+### 🚦 The check at load time
+
+`ApiModelConfig` runs the same check over the **whole** file, including the models that are not active — a typo in a
+provider of a model someone will activate one day is cheaper to find today:
+
+```text
+ConfigSchemaError: 2 problem(s) in 'resources/configs/models-config.json'
+(LLM_ROUTER_MODELS_CONFIG_SCHEMA=off to start anyway):
+  - openai_models.gpt-4o.providers[0]: unknown api_type 'chatgpt' (supported: anthropic, …)
+  - active_models.openai_models: 'gpt-4o-mini' is not defined in the group
+```
+
+Three of the rules need something a JSON Schema cannot know, and live in
+[`llm_router_api/core/config_schema.py`](llm_router_api/core/config_schema.py):
+
+* an `api_type` the **dispatcher** does not resolve — its registry is the one list of api types that cannot go stale;
+* an `api_host` that a provider of a type which **dials** a host does not have (`builtin` and `mock` need none);
+* a model `active_models` names but its **group does not define** — and a group it names that is not in the file at all.
+  An empty list of a group that is not there is a placeholder, which is legitimate; a non‑empty one is the typo.
+
+Neither half is fatal by itself: a missing schema file, a missing `jsonschema` package or
+`LLM_ROUTER_MODELS_CONFIG_SCHEMA=off` drops the structural check and keeps the rest, and the loader's own rules
+(unique provider ids, the fallback chain) are unaffected.
+
+### 🔍 Without starting a server
+
+```bash
+llm-router config validate resources/configs/models-config.json
+llm-router config validate base.json override.json --schema resources/schemas/models-config.schema.json
+```
+
+`0` when every file is fine, `1` when at least one has a problem, `2` when nothing could be checked (no schema to check
+the structure against).  It is the check a CI job runs before a deploy.
+
+---
 
 ## 🧩 How `ModelHandler` uses the config
 

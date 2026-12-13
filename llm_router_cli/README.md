@@ -3,7 +3,7 @@
 **Package:** `llm-router`
 **Entry points:**
 
-- `llm-router` — main CLI tool (auth, anonymizer, config, util, server, completion)
+- `llm-router` — main CLI tool (auth, anonymizer, config, util, server, usage, completion)
 
 ---
 
@@ -22,10 +22,11 @@ llm-router --version
 | Command          | Description                                                                       |
 |------------------|-----------------------------------------------------------------------------------|
 | `auth`           | Manage API keys, policies, and rate limiting                                      |
-| `config`         | Auto-discover local providers & merge configs                                     |
+| `config`         | Auto-discover local providers, merge configs, check them against their schema      |
 | `anonymizer run` | Anonymize text using a selectable algorithm                                       |
 | `util`           | Utility apps: `translate`, `genai-classifier`, `genai-data-augmentation`          |
 | `server`         | Manage the REST API server (`start` / `stop` / `status` / `list`), many instances |
+| `usage show`     | Token usage and cost per key, read from the ledger in Redis                        |
 | `completion`     | Generate / install shell tab-completion (`bash` / `zsh`)                          |
 
 ---
@@ -92,6 +93,12 @@ Output: `sk-llmr-live-<base62>` key (plaintext shown **once** at creation) plus 
 llm-router auth key list --store memory [--json]
 ```
 
+Columns: `KEY_ID`, `PREFIX`, `POLICY`, `ACTIVE`, `EXPIRES` and **`ROTATION`** — `—` for a live key,
+`disabled` for one switched off by hand, `grace <ts>` for the old key of a rotation that is **still
+answering** until that timestamp, and `retired` once its window has closed. `--json` carries
+`rotate_at` / `grace_until` / `rotated_to` as well. See
+[Seed File](#seed-file-memory-store) for what a rotation writes.
+
 | Flag     | Default | Description           |
 |----------|---------|-----------------------|
 | `--json` | `false` | Output in JSON format |
@@ -119,6 +126,11 @@ llm-router auth key enable <key-id> [--store memory]
 ```bash
 llm-router auth key rotate <key-id> --grace 3600 [--store memory]
 ```
+
+The replacement is `<key-id>-rotated-<unix>` and inherits the policy, the override, the expiry and
+the metadata. The old key is **not** cut off: it stays valid until `--grace` seconds have passed,
+which the command prints, so a client can adopt the new key without a gap. After that its plaintext
+answers `401 key_rotated`.
 
 | Flag      | Default | Description                                   |
 |-----------|---------|-----------------------------------------------|
@@ -212,6 +224,80 @@ llm-router auth rate-limit remove <key-id> [--store memory]
 
 ---
 
+## `llm-router usage` — Token Usage & Cost
+
+Reads the **usage ledger** the router writes to (`llm-router:usage:<key_id>:<YYYY-MM>`) — the same
+numbers `GET /api/usage` serves and `budget_monthly_tokens` is enforced against. It connects to
+Redis **directly**, not through the running server: a usage report is exactly what you reach for
+when the server is the thing that is down, and no API key is needed to read your own counters.
+
+```bash
+llm-router usage show                      # this month, every key
+llm-router usage show --key-id key-abc     # one key
+llm-router usage show --period 2026-11     # a month that already closed
+llm-router usage show --by-model --json    # machine-readable
+llm-router usage show --url localhost:8080 # through a running server
+```
+
+```
+Period: 2026-12   Backend: redis
+Key:    key-abc
+METRIC           VALUE
+-------------  -------
+requests             3
+input tokens       400
+output tokens       70
+total tokens       470
+cost           $8.5000
+
+Per model:
+model           requests  tokens     cost
+--------------  --------  ------  -------
+claude-4-opus          1     350  $8.2500
+google/gemma-3         2     120  $0.2500
+```
+
+### `show` — flags
+
+| Flag                 | Meaning                                                              |
+|----------------------|----------------------------------------------------------------------|
+| `--key-id ID`        | Report one key; every recorded key without it                         |
+| `--period YYYY-MM`   | Month to report (default: the current month, UTC)                     |
+| `--by-model`         | Also list the per-model roll-up rows (fleet-wide, not per key)        |
+| `--json`             | Print the raw snapshot instead of the table                           |
+| `--url URL`          | Read `GET /api/usage` of a running server instead of Redis            |
+| `--api-key KEY`      | Bearer token for `--url` (only needed once auth is on)                |
+| `--redis-host/-port/-db/-password/-protocol` | Connection of the ledger; each falls back to the matching `LLM_ROUTER_AUTH_REDIS_*` variable |
+
+Costs come from the `pricing` block of the provider that answered in `models-config.json` (USD per
+1M tokens; a model-level block is inherited by providers that lack one) — a self-hosted provider
+configured as `"input": 0, "output": 0` reports `$0.0000`, while a provider with no `pricing` at all
+has no cost to report. See
+[MODELS_CONFIG.md](../llm_router_api/docs/MODELS_CONFIG.md).
+
+A Redis that is not configured fails with `No Redis host for the usage ledger`; one that is
+configured but does not answer fails with `Cannot read the usage ledger at <host>:<port>/<db>: …`.
+Neither prints zeros, because a ledger nobody could read is not an empty ledger — and a table of
+zeros built from it is indistinguishable from a month with no traffic.
+
+### Reading a router that has no Redis
+
+The ledger of a worker is that worker's memory: no Redis holds a copy and no file does either. A
+deployment that runs without one keeps its counters behind `GET /api/usage`, and that is what
+`--url` reads:
+
+```bash
+llm-router usage show --url localhost:8080 --by-model
+llm-router usage show --url https://router.internal --api-key sk-…
+```
+
+`--url` asks for the same period, the same key and the same roll-up, prints the same table, and adds
+the calling key's **budget block** — which only the endpoint knows, since the limit lives in the
+key's policy and not in the ledger. The connection goes through `LLM_ROUTER_EP_PREFIX` (the route
+the endpoint is mounted on), so a prefix that is not `/api` is picked up from the environment too.
+
+---
+
 ## `llm-router config` — Provider Discovery & Config Merging
 
 ### Command Tree
@@ -219,6 +305,7 @@ llm-router auth rate-limit remove <key-id> [--store memory]
 ```
 llm-router config discover <host...> [-o FILE] [--all-ports] [--no-active]  # Auto-discover providers
 llm-router config merge <configs...> [-o FILE]                              # Merge multiple configs
+llm-router config validate <configs...> [--schema FILE]                     # Check configs against their schema
 ```
 
 ### `discover` — Scan hosts for local LLM servers
@@ -268,6 +355,28 @@ Merges provider entries recursively (overlay wins on conflict), unions `active_m
 | `<configs>`                | *(required)* | Input config files to merge                           |
 | `-o, --output-config-file` | *(stdout)*   | Output path for merged config                         |
 | `--verbose`                | `false`      | Enable verbose (DEBUG) logging of internal operations |
+
+### `validate` — Check models-config.json against its schema
+
+```bash
+llm-router config validate resources/configs/models-config.json
+llm-router config validate base.json override.json --schema resources/schemas/models-config.schema.json
+```
+
+The check the router runs when it loads a config, without starting one: a CI job, or an operator before a deploy. It
+reports the structural problems (`resources/schemas/models-config.schema.json`) plus the three rules a schema cannot
+express — an `api_type` the dispatcher does not resolve, an `api_host` a dialled provider does not have, a model
+`active_models` names but its group does not define. Every problem names the place it was found
+(`openai_models.gpt-4o.providers[0]`).
+
+| Flag        | Default      | Description                                                             |
+|-------------|--------------|-------------------------------------------------------------------------|
+| `<configs>` | *(required)* | Config files to check (at least one)                                    |
+| `--schema`  | env          | JSON Schema to check the structure against (`LLM_ROUTER_MODELS_CONFIG_SCHEMA`) |
+| `--verbose` | `false`      | Enable verbose (DEBUG) logging of internal operations                   |
+
+**Exit codes:** `0` every file is fine · `1` at least one has a problem · `2` nothing could be checked (no schema, so
+only the rules that need no schema were applied — a warning says so).
 
 ---
 
@@ -881,6 +990,7 @@ file. The router reads this file on startup and after each request, so changes a
 | `last_used_at`    | `float\|null` | Last successful authentication time                                         |
 | `rotate_at`       | `float\|null` | Scheduled rotation time                                                     |
 | `grace_until`     | `float\|null` | Key remains valid until this time after rotation                            |
+| `rotated_to`      | `str\|null`   | Id of the key that replaced this one (set on the retired key)               |
 | `metadata`        | `dict`        | Arbitrary metadata                                                          |
 
 ---
@@ -907,3 +1017,5 @@ sk-llmr-live-aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789abcdefABCDEF123456789
 - **[Authentication docs](../llm_router_api/docs/AUTHENTICATION.md)** — full auth architecture, seed files, deployment
   options
 - **[Rate Limiting docs](../llm_router_api/docs/RATE_LIMITING.md)** — sliding-window algorithm, monitoring, presets
+- **[Routing metrics docs](../llm_router_api/docs/ROUTING_METRICS.md)** — `llm_router_tokens_total`,
+  `llm_router_cost_usd_total` and the queries that turn them into spend

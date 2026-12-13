@@ -79,6 +79,17 @@ class AuthMetrics:
             registry=self._registry,
         )
 
+        # Key cost budget usage — a second series, not a label on the one
+        # above: the two budgets are different units and a key may declare
+        # either or both, so one gauge per dimension keeps each series
+        # meaningful instead of sparse.
+        self.BUDGET_COST = Gauge(
+            "key_budget_usage_cost_usd",
+            "Current monthly cost budget usage for a key, in USD",
+            ["key_id", "budget_total"],
+            registry=self._registry,
+        )
+
     def record_attempt(self, result: str, key_id: str = "unknown") -> None:
         """
         Record an authentication attempt result.
@@ -113,3 +124,21 @@ class AuthMetrics:
         if self._registry is None:
             return
         self.BUDGET.labels(key_id=key_id, budget_total=total).set(used)
+
+    def set_budget_cost(self, key_id: str, used: float, total: float) -> None:
+        """
+        Set the current cost budget gauge for a key, in USD.
+
+        Parameters
+        ----------
+        key_id : str
+            Key id.
+        used : float
+            USD spent this period.
+        total : float
+            USD the policy allows.
+        """
+
+        if self._registry is None:
+            return
+        self.BUDGET_COST.labels(key_id=key_id, budget_total=total).set(used)

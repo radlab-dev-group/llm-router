@@ -6,6 +6,7 @@ from .anonymizer import AnonymizerCommand
 from .auth import AuthCommand
 from .base import BaseCommand
 from .config import ConfigCommand
+from .usage import UsageCommand
 from .util import UtilCommand
 
 __all__ = [
@@ -13,5 +14,6 @@ __all__ = [
     "AuthCommand",
     "AnonymizerCommand",
     "ConfigCommand",
+    "UsageCommand",
     "UtilCommand",
 ]

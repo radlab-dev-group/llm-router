@@ -1,4 +1,5 @@
 {
+  "$schema": "../schemas/models-config.schema.json",
   "google_models": {
     "google/gemma-3-12b-it": {
       "providers": [

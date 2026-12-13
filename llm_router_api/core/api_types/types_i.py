@@ -314,6 +314,55 @@ class ApiTypesI(ABC):
         return None
 
     # ------------------------------------------------------------------
+    # Local providers (a type with no host)
+    # ------------------------------------------------------------------
+    def answers_locally(self) -> bool:
+        """
+        Whether a provider of this type answers without a host.
+
+        Every type so far describes a *host*: a path to append, a header to
+        sign, a protocol to translate.  A type that answers in process — the
+        router's own ``mock`` provider — says so here, and the transport then
+        builds no URL, signs no header and opens no socket: it asks
+        :meth:`respond` instead.  The default ``False`` keeps every real
+        provider on the HTTP path.
+        """
+        return False
+
+    def respond(
+        self,
+        provider: Any,
+        params: Optional[Dict[str, Any]] = None,
+        prompt_str: Optional[str] = None,
+        stream: bool = False,
+    ) -> Optional[Any]:
+        """
+        Answer a request for *provider*, in process.
+
+        Only called when :meth:`answers_locally` is ``True``; the default
+        returns ``None``, so a type that forgot to override it degrades to "no
+        answer" rather than to a request nobody can serve.
+
+        Parameters
+        ----------
+        provider : Any
+            The provider descriptor.
+        params : Optional[Dict[str, Any]], default None
+            The request payload.
+        prompt_str : Optional[str], default None
+            The prompt the endpoint resolved, when it resolved one.
+        stream : bool, default False
+            Whether the caller wants a streamed answer (an iterator of frames
+            rather than a body).
+
+        Returns
+        -------
+        Optional[Any]
+            The response body, or the frames of a stream.
+        """
+        return None
+
+    # ------------------------------------------------------------------
     # Request signing hooks
     # ------------------------------------------------------------------
     def signs_payload(self) -> bool:

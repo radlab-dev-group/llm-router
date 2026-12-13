@@ -8,6 +8,7 @@ decides whether to allow it to proceed or short-circuit with an error.
 from __future__ import annotations
 
 import time
+import threading
 
 from flask import (
     Flask,
@@ -15,7 +16,7 @@ from flask import (
     jsonify,
     g,
 )
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from llm_router_api.base.constants import REST_API_LOG_LEVEL
 
@@ -27,6 +28,20 @@ from llm_router_api.core.auth.errors import (
     auth_error_response,
     auth_429_response,
 )
+
+#: ``Retry-After`` of the 429 a full reservation answers with.  The hold is
+#: released when the request in flight reports, and that is not knowable from
+#: here — the value only has to be short enough that a client retries soon and
+#: long enough that it does not spin.
+BUDGET_RESERVE_RETRY_AFTER = 30
+
+#: How often one key may repeat its "still in use during rotation grace"
+#: warning, in seconds.  Once per key is the intent; the cooldown exists so a
+#: client that never picks up the new key does not log that on every request.
+ROTATION_GRACE_LOG_COOLDOWN = 3600
+
+#: Entries kept in the per‑process rotation‑grace log book.
+ROTATION_GRACE_LOG_MAX_KEYS = 1024
 
 
 class AuthMiddleware:
@@ -62,6 +77,9 @@ class AuthMiddleware:
         self._engine = perm_engine
         self._config = auth_config
         self._logger = None  # lazily initialized
+        #: key_id → when the "still in grace" warning was last logged.
+        self._rotation_warned: Dict[str, float] = {}
+        self._rotation_lock = threading.Lock()
 
     @property
     def logger(self):
@@ -123,8 +141,11 @@ class AuthMiddleware:
         if not key_record.get("is_active", True):
             grace = key_record.get("grace_until")
             if grace and time.time() < grace:
-                # In grace period — still allow
-                pass
+                # In grace period — still allow, but say so: the operator who
+                # rotated this key wants to know that the old one is still
+                # being used, and a client that never adopts the new key would
+                # otherwise keep using it until the window closes silently.
+                self._note_rotation_grace(key_record)
             else:
                 if key_record.get("rotated_to"):
                     return AuthResult(
@@ -150,13 +171,27 @@ class AuthMiddleware:
         model_name = self._get_model_name(request_obj)
         client_ip = self._get_client_ip(request_obj)
 
+        # The budget gate compares against the *ledger*, not against the
+        # (never incremented) ``budget_tokens_used`` field of the record: the
+        # ledger is what every completed request adds to.  Read before the
+        # check, so the gate sees the state as of the last completed request —
+        # a handful of concurrent requests can therefore overshoot slightly
+        # (``LLM_ROUTER_USAGE_BUDGET_RESERVE`` reserves instead).  Both halves
+        # come from one ledger read: the tokens and the money of the same
+        # request must not straddle a write.
+        budget_key_id = str(key_record.get("key_id") or key_id)
+        tokens_used, cost_used = self._usage_used(budget_key_id)
+
         permission: EndpointPermission = self._engine.resolve(
             key_record=key_record,
             endpoint_key=endpoint_key,
             model_name=model_name,
             client_ip=client_ip,
-            tokens_used=None,
+            tokens_used=tokens_used,
+            cost_used=cost_used,
         )
+
+        self._publish_budget(budget_key_id, permission)
 
         if not permission.allowed:
             self.logger.warning(
@@ -190,10 +225,37 @@ class AuthMiddleware:
                 key_id=real_key_id,
             )
 
+        # 6. Budget reservation — the budget gate above reads the ledger, and
+        #    nothing is added to it until the answer comes back, so N concurrent
+        #    requests all pass the same check.  This request now *holds* its
+        #    slice of the budget until the reporter settles it, which is what
+        #    makes the next concurrent request see it.  Deliberately last:
+        #    before the rate‑limit check a request that was about to be
+        #    rejected would have tied up the budget for nothing.
+        reservation = self._reserve_budget(request_obj, real_key_id, permission)
+        if reservation is not None and not reservation.allowed:
+            # Transient, unlike the gate's 403: the budget is not exhausted,
+            # the requests in flight are.  Retry once they settle.
+            self.logger.debug(
+                "Budget reserved in full: key=%s budget=%s",
+                real_key_id,
+                getattr(permission, "budget_monthly_tokens", None),
+            )
+            return AuthResult(
+                allowed=False,
+                reason="budget_exceeded",
+                status_code=429,
+                headers={"Retry-After": str(BUDGET_RESERVE_RETRY_AFTER)},
+                key_id=real_key_id,
+            )
+
         # All checks passed — allow
         g.api_key_id = real_key_id
         g.api_key_prefix = key_record.get("key_prefix", "")
         g.api_key_policy = key_record.get("policy_name", "developer")
+        if reservation is not None:
+            # Where the reporter looks for the hold to release.
+            g.api_key_reservation = reservation
 
         self.logger.debug(
             "Auth OK: key=%s endpoint=%s model=%s",
@@ -362,6 +424,209 @@ class AuthMiddleware:
             )
         return None
 
+    def _note_rotation_grace(self, key_record: dict) -> None:
+        """
+        Mark a retired key that is still used inside its grace window.
+
+        Logged **once per key per cooldown** (see
+        :data:`ROTATION_GRACE_LOG_COOLDOWN`) and stashed on ``flask.g``, so a
+        report can tell "this request ran on a key that is being rotated"
+        without a second key‑store round trip.
+
+        Parameters
+        ----------
+        key_record : dict
+            The retired key's record.
+        """
+        key_id = str(key_record.get("key_id") or "?")
+        successor = str(key_record.get("rotated_to") or "?")
+        now = time.time()
+        with self._rotation_lock:
+            if len(self._rotation_warned) > ROTATION_GRACE_LOG_MAX_KEYS:
+                self._rotation_warned = {
+                    found: at
+                    for found, at in self._rotation_warned.items()
+                    if now - at < ROTATION_GRACE_LOG_COOLDOWN
+                }
+            last = self._rotation_warned.get(key_id)
+            if last is not None and now - last < ROTATION_GRACE_LOG_COOLDOWN:
+                return
+            self._rotation_warned[key_id] = now
+        self.logger.warning(
+            "Key %s was rotated to %s and is still in use during its grace "
+            "window (until %.0f) — the client should adopt the new key",
+            key_id,
+            successor,
+            float(key_record.get("grace_until") or 0.0),
+        )
+        from flask import has_request_context
+
+        if has_request_context():
+            g.api_key_rotation_grace = key_id
+            g.api_key_rotated_to = successor
+
+    def _reserve_budget(
+        self,
+        request_obj: Any,
+        key_id: str,
+        permission: EndpointPermission,
+    ) -> Optional[Any]:
+        """
+        Hold a slice of the key's monthly token budget for this request.
+
+        Returns ``None`` — "no hold" — when the policy declares no token
+        budget, when reservation is switched off, when the ledger is off or
+        broken, or when nothing could be estimated.  A hold that cannot be
+        taken is not a failure: the gate above already checked the settled
+        usage, and this only closes the concurrent burst.
+
+        Parameters
+        ----------
+        request_obj : Any
+            The request being authorized; ``max_tokens`` decides the hold.
+        key_id : str
+            Real key id from the key store record.
+        permission : EndpointPermission
+            Resolved permission, which carries the budget.
+
+        Returns
+        -------
+        Any
+            A :class:`~llm_router_api.core.usage.BudgetReservation` — allowed or
+            not — or ``None`` when there is no budget to hold against.
+        """
+        from llm_router_api.base.constants import (
+            BUDGET_RESERVE_TOKENS,
+            USAGE_BUDGET_RESERVE,
+        )
+
+        total = getattr(permission, "budget_monthly_tokens", None)
+        if not total or not USAGE_BUDGET_RESERVE:
+            return None
+        amount = self._reserve_estimate(request_obj, BUDGET_RESERVE_TOKENS)
+        try:
+            from llm_router_api.core.usage import get_usage_ledger
+
+            ledger = get_usage_ledger()
+            if not ledger.enabled:
+                return None
+            return ledger.reserve_budget(key_id, int(total), amount)
+        except Exception as exc:  # a broken ledger must not block auth
+            self.logger.debug("Budget reserve failed for key=%s: %s", key_id, exc)
+            return None
+
+    @staticmethod
+    def _reserve_estimate(request_obj: Any, default: int) -> int:
+        """
+        Return the tokens one in‑flight request holds.
+
+        The request's own ceiling when it declares one — every provider names
+        it differently — and the configured default otherwise.  It is a
+        placeholder rather than a prediction: the hold is settled against the
+        real count when the answer arrives.
+
+        Parameters
+        ----------
+        request_obj : Any
+            The request being authorized.
+        default : int
+            Fallback hold, in tokens.
+
+        Returns
+        -------
+        int
+            Tokens to hold; never negative.
+        """
+        try:
+            if getattr(request_obj, "is_json", False):
+                data = request_obj.get_json(silent=True)
+                if isinstance(data, dict):
+                    for field in (
+                        "max_tokens",
+                        "max_completion_tokens",
+                        "max_new_tokens",
+                        "num_predict",
+                    ):
+                        value = data.get(field)
+                        if value is None or isinstance(value, bool):
+                            continue
+                        number = int(value)
+                        if number > 0:
+                            return number
+        except Exception as exc:  # an unreadable body is not worth failing on
+            _ = exc
+        return max(0, int(default))
+
+    def _usage_used(self, key_id: str) -> Tuple[Optional[int], Optional[float]]:
+        """
+        Return what *key_id* has used this month, in tokens and in USD.
+
+        ``None`` for either half means "not looked up" (tracking off, no
+        ledger) and lets the policy engine fall back to the stored counters.
+
+        Parameters
+        ----------
+        key_id : str
+            Real key id from the key store record.
+
+        Returns
+        -------
+        Tuple[Optional[int], Optional[float]]
+            ``(tokens_used, cost_used_usd)``, each ``None`` when the ledger
+            could not be read.
+        """
+        try:
+            from llm_router_api.core.usage import get_usage_ledger
+
+            ledger = get_usage_ledger()
+            if not ledger.enabled:
+                return None, None
+            tokens, cost = ledger.used_totals(key_id)
+            return tokens, cost
+        except Exception as exc:  # a broken ledger must not block auth
+            self.logger.debug("Usage lookup failed for key=%s: %s", key_id, exc)
+            return None, None
+
+    def _publish_budget(self, key_id: str, permission: EndpointPermission) -> None:
+        """
+        Set the budget gauges for a key that declares a budget.
+
+        Only keys whose policy declares a budget are published, so each gauge
+        stays one series per budgeted key instead of one per key.  The two
+        dimensions get their own series (``key_budget_usage_tokens`` /
+        ``key_budget_usage_cost_usd``) because they are different units, and a
+        key may declare either or both.
+        """
+        tokens_total = getattr(permission, "budget_monthly_tokens", None)
+        cost_total = getattr(permission, "budget_monthly_cost_usd", None)
+        if not tokens_total and cost_total is None:
+            return
+        used = int(getattr(permission, "tokens_used", 0) or 0)
+        cost_used = float(getattr(permission, "cost_used", 0.0) or 0.0)
+        try:
+            from flask import current_app, has_app_context
+
+            if not has_app_context():
+                return
+            # Stashed for ``/api/usage``, which would otherwise have to resolve
+            # the key's policy through the (async) key store to learn the limit.
+            if tokens_total:
+                g.api_key_budget = int(tokens_total)
+                g.api_key_tokens_used = used
+            if cost_total is not None:
+                g.api_key_budget_cost_usd = float(cost_total)
+                g.api_key_cost_used = cost_used
+            metrics = current_app.extensions.get("auth_metrics")
+            if metrics is not None:
+                if tokens_total:
+                    metrics.set_budget(key_id, used, int(tokens_total))
+                if cost_total is not None:
+                    metrics.set_budget_cost(key_id, cost_used, float(cost_total))
+        except Exception as exc:  # metrics must never break auth
+            self.logger.debug(
+                "Budget gauge publish failed for key=%s: %s", key_id, exc
+            )
+
     def _update_last_used(self, key_record: dict) -> None:
         """
         Mark the key as used (async-friendly).
@@ -405,7 +670,7 @@ class AuthMiddleware:
 def install_auth_middleware(
     flask_app: Flask,
     store,
-    auth_config: dict,
+    auth_config: Dict[str, Any],
     redis_client=None,
 ) -> None:
     """
@@ -448,8 +713,10 @@ def install_auth_middleware(
 
         # Auth failure
         if not result.allowed:
-            # Special handling for 429
-            if result.reason == "rate_limit":
+            # Special handling for 429 — the rate limiter and the budget
+            # reservation both answer with one, and both want the
+            # OpenAI‑shaped body and the ``Retry-After`` header.
+            if result.status_code == 429:
                 retry_after = result.headers.get("Retry-After", "60")
                 response = jsonify(auth_429_response(retry_after))
                 response.status_code = 429

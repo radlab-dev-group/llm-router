@@ -1,0 +1,1122 @@
+"""
+llm_router_api.core.usage
+=========================
+
+Token accounting: where the numbers end up.
+
+Two destinations, on purpose:
+
+* **Prometheus** (``llm_router_tokens_total`` / ``llm_router_cost_usd_total``)
+  carries the aggregates — per model, provider and direction.  ``key_id`` is
+  deliberately *not* a label: keys are created and rotated per tenant, so such
+  a label would be unbounded cardinality.
+* **this module** carries the per‑key ledger, in Redis when one is configured
+  and in process memory otherwise.  It answers "how much has this key spent
+  this month", which is what the two monthly budgets are enforced against —
+  ``budget_monthly_tokens`` and ``budget_monthly_cost_usd`` — and what
+  ``/api/usage`` serves.
+
+The ledger window is part of the key name (``…:{key_id}:{YYYY-MM}``), so a
+month rolls over by itself — no reset job, and the counters of an old period
+expire on ``LLM_ROUTER_USAGE_RETENTION_DAYS``.
+
+Costs are stored as **micro‑currency integers** (:data:`MICRO_UNITS`), because
+``HINCRBY`` only counts integers and a float accumulated over a month of
+requests would drift.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+#: Redis key prefix of the usage ledger.
+USAGE_KEY_PREFIX = "llm-router:usage"
+
+#: Ledger bucket used when no key authenticated the request (auth disabled).
+ANONYMOUS_KEY_ID = "anonymous"
+
+#: Cost is stored with this many decimals of precision (1 USD = 1e6 units).
+MICRO_UNITS = 1_000_000
+
+#: Hash fields of one ledger bucket.
+FIELD_REQUESTS = "requests"
+FIELD_INPUT = "input_tokens"
+FIELD_OUTPUT = "output_tokens"
+FIELD_COST = "cost_micro"
+
+#: Hash field of a **model** roll‑up bucket: the name the model is
+#: known by.  The bucket's own key carries the model's slug (no ``:``,
+#: no ``/``) and a slug cannot be read back — ``mock/echo`` and
+#: ``mock_echo`` slug to the same key — so the name travels with the
+#: numbers instead of being guessed out of the key.
+FIELD_MODEL_NAME = "model_name"
+
+#: Prefix of the **reservation** buckets — the holds of the requests that are
+#: in flight, kept apart from the settled history on purpose.  A hold is not
+#: usage: it has to disappear when the answer settles, and a worker that dies
+#: between the two must not hold a key's budget for the whole retention
+#: window.  A short TTL on this bucket is what makes that self‑healing, which
+#: is why the holds do not live in the bucket the counters do.
+RESERVE_KEY_PREFIX = "llm-router:usage:res"
+
+#: Hash field of one reservation bucket.
+FIELD_RESERVED = "reserved_tokens"
+
+#: How long an unsettled hold survives.  Long enough that a slow stream is not
+#: released from under itself, short enough that a crashed worker stops
+#: holding the budget the same hour.
+RESERVE_TTL_SECONDS = 3600
+
+#: Reserve one key's budget atomically.  ``KEYS[1]`` is the settled bucket,
+#: ``KEYS[2]`` the reservation bucket; ``ARGV`` is the amount, the budget and
+#: the TTL.  Returns ``{allowed, held_after}``.
+#:
+#: The two reads and the write have to be one script: checking the total and
+#: adding to it as two round trips is exactly the race the reservation exists
+#: to close.
+_RESERVE_LUA = """
+    local used = tonumber(redis.call('hget', KEYS[1], 'input_tokens') or '0')
+                 + tonumber(redis.call('hget', KEYS[1], 'output_tokens') or '0')
+    local held = tonumber(redis.call('hget', KEYS[2], 'reserved_tokens') or '0')
+    local amount = tonumber(ARGV[1])
+    if used + held + amount > tonumber(ARGV[2]) then
+        return {0, used + held}
+    end
+    redis.call('hincrby', KEYS[2], 'reserved_tokens', amount)
+    redis.call('expire', KEYS[2], ARGV[3])
+    return {1, used + held + amount}
+"""
+
+#: Release one hold, returning what is still held.  ``HINCRBY`` on a bucket
+#: that already expired would resurrect it, so a hold that lands on zero is
+#: deleted — Redis drops a hash whose last field went away.
+_RELEASE_LUA = """
+    local left = tonumber(
+        redis.call('hincrby', KEYS[1], 'reserved_tokens', -tonumber(ARGV[1]))
+    )
+    if left <= 0 then
+        redis.call('hdel', KEYS[1], 'reserved_tokens')
+        return 0
+    end
+    return left
+"""
+
+#: Socket timeouts, in seconds — a down Redis must not stall a request.
+CONNECT_TIMEOUT_SECONDS = 1
+READ_TIMEOUT_SECONDS = 2
+
+
+def current_period(now: Optional[float] = None) -> str:
+    """
+    Return the ledger period (calendar month, UTC) as ``YYYY-MM``.
+
+    Parameters
+    ----------
+    now : Optional[float]
+        ``time.time()`` value to format; the current time when omitted.
+
+    Returns
+    -------
+    str
+        Period label, e.g. ``"2026-12"``.
+    """
+    moment = datetime.fromtimestamp(
+        float(time.time() if now is None else now), tz=timezone.utc
+    )
+    return moment.strftime("%Y-%m")
+
+
+def current_key_id() -> str:
+    """
+    Return the key that authenticated the running request.
+
+    ``g.api_key_id`` is set by the auth middleware; outside a request (CLI, a
+    worker thread, auth disabled) there is nothing to attribute the usage to,
+    and the :data:`ANONYMOUS_KEY_ID` bucket is used instead.
+
+    Returns
+    -------
+    str
+        Key id, or :data:`ANONYMOUS_KEY_ID`.
+    """
+    try:
+        from flask import g, has_request_context
+
+        if has_request_context():
+            key_id = getattr(g, "api_key_id", None)
+            if key_id:
+                return str(key_id)
+    except Exception:  # flask missing / no request context
+        pass
+    return ANONYMOUS_KEY_ID
+
+
+def current_reservation() -> Optional["BudgetReservation"]:
+    """
+    Return the budget hold the running request took, or ``None``.
+
+    The auth middleware reserves before it authorizes and stashes the hold on
+    ``flask.g``; the reporter that accounts the answer releases it.  Read
+    **while the request is being served** — a stream outlives the request
+    context, which is why :meth:`UsageReporter.__init__` asks once, up front,
+    exactly like it asks for the key id.
+
+    Returns
+    -------
+    Optional[BudgetReservation]
+        The hold, or ``None`` when the key has no token budget, the request did
+        not fit, or reservation is off.
+    """
+    try:
+        from flask import g, has_request_context
+
+        if has_request_context():
+            reservation = getattr(g, "api_key_reservation", None)
+            if isinstance(reservation, BudgetReservation):
+                return reservation
+    except Exception:  # flask missing / no request context
+        pass
+    return None
+
+
+def _build_redis_client() -> Optional[Any]:
+    """
+    Build a Redis client for the ledger, or ``None``.
+
+    Reuses the *auth* Redis endpoint (``LLM_ROUTER_AUTH_REDIS_*``) — the same
+    store the rate limiter and the worker‑slot leases already share, so one
+    Redis serves every cross‑process counter of the router.
+
+    Returns
+    -------
+    Optional[Any]
+        Client, or ``None`` when Redis is not installed, not configured, or
+        cannot be constructed.
+    """
+    try:
+        import redis  # noqa: F401
+
+        from llm_router_api.base.constants import (
+            LLM_ROUTER_AUTH_REDIS_DB,
+            LLM_ROUTER_AUTH_REDIS_HOST,
+            LLM_ROUTER_AUTH_REDIS_PASSWORD,
+            LLM_ROUTER_AUTH_REDIS_PORT,
+            LLM_ROUTER_AUTH_REDIS_PROTOCOL,
+        )
+    except Exception:  # redis not installed / constants unavailable
+        return None
+
+    if not LLM_ROUTER_AUTH_REDIS_HOST:
+        return None
+
+    try:
+        return redis.Redis(
+            host=LLM_ROUTER_AUTH_REDIS_HOST,
+            port=LLM_ROUTER_AUTH_REDIS_PORT,
+            db=LLM_ROUTER_AUTH_REDIS_DB,
+            password=LLM_ROUTER_AUTH_REDIS_PASSWORD,
+            protocol=LLM_ROUTER_AUTH_REDIS_PROTOCOL,
+            socket_connect_timeout=CONNECT_TIMEOUT_SECONDS,
+            socket_timeout=READ_TIMEOUT_SECONDS,
+        )
+    except Exception:  # pragma: no cover - defensive
+        return None
+
+
+def _decode(value: Any) -> str:
+    """
+    Return *value* as text (Redis clients without ``decode_responses``).
+    """
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return str(value)
+
+
+def _model_slug(model_name: str) -> str:
+    """
+    Return a model name made safe for a Redis key (no ``:`` and no ``/``).
+    """
+    return model_name.replace(":", "_").replace("/", "_")
+
+
+def bucket_key(key_id: str, period: Optional[str] = None) -> str:
+    """
+    Return the Redis key of one per‑key ledger bucket.
+
+    Parameters
+    ----------
+    key_id : str
+        Key id (or :data:`ANONYMOUS_KEY_ID`).
+    period : Optional[str]
+        ``YYYY-MM``; the current period when omitted.
+
+    Returns
+    -------
+    str
+        Full Redis key, e.g. ``"llm-router:usage:key-1:2026-12"``.
+    """
+    return f"{USAGE_KEY_PREFIX}:{key_id}:{period or current_period()}"
+
+
+def model_bucket_key(model_name: str, period: Optional[str] = None) -> str:
+    """
+    Return the Redis key of a per‑model roll‑up bucket.
+
+    Model buckets are **not** split per key — they answer "what does this
+    model cost the fleet", which is a different question from the per‑key
+    budget and stays one bucket per model per month.
+
+    Parameters
+    ----------
+    model_name : str
+        Name of the model that served the request.
+    period : Optional[str]
+        ``YYYY-MM``; the current period when omitted.
+
+    Returns
+    -------
+    str
+        Full Redis key, e.g.
+        ``"llm-router:usage:model:google_gemma-3:2026-12"``.
+    """
+    return (
+        f"{USAGE_KEY_PREFIX}:model:{_model_slug(model_name)}:"
+        f"{period or current_period()}"
+    )
+
+
+def reserve_bucket_key(key_id: str, period: Optional[str] = None) -> str:
+    """
+    Return the Redis key that holds one key's in‑flight budget reservations.
+
+    Parameters
+    ----------
+    key_id : str
+        Key whose reservations these are.
+    period : Optional[str]
+        ``YYYY-MM``; the current period when omitted.
+
+    Returns
+    -------
+    str
+        Reservation bucket key, e.g.
+        ``"llm-router:usage:res:key-abc:2026-12"``.
+    """
+    label = period or current_period()
+    return f"{RESERVE_KEY_PREFIX}:{key_id or ANONYMOUS_KEY_ID}:{label}"
+
+
+@dataclass
+class BudgetReservation:
+    """
+    One in‑flight hold on a key's monthly token budget.
+
+    Created by :meth:`TokenUsageLedger.reserve_budget` while the request is
+    still being authorized, and released by
+    :meth:`~llm_router_api.core.usage.UsageReporter.record` when the answer
+    reports what it used.  A hold that is never released (the worker died, the
+    provider never answered) expires with its bucket instead of holding the
+    budget forever.
+
+    Attributes
+    ----------
+    ledger : TokenUsageLedger
+        Ledger the hold lives in.
+    key_id : str
+        Key whose budget is drawn on.
+    period : str
+        ``YYYY-MM`` the hold was taken in.
+    amount : int
+        Tokens held.
+    allowed : bool
+        ``False`` when the request did not fit — nothing was reserved, so
+        there is nothing to release.
+    held : int
+        What the ledger holds for this key after the reserve (or after the
+        last release).
+    settled : bool
+        Whether the hold has already been handed back.
+    """
+
+    ledger: "TokenUsageLedger"
+    key_id: str
+    period: str
+    amount: int = 0
+    allowed: bool = False
+    held: int = 0
+    settled: bool = False
+
+    def settle(self, actual_tokens: int = 0) -> int:
+        """
+        Hand this hold back; the real usage is recorded separately.
+
+        Parameters
+        ----------
+        actual_tokens : int
+            Kept for the caller's readability — the release only needs
+            :attr:`amount`, because the hold and the usage are two different
+            fields of two different buckets.
+
+        Returns
+        -------
+        int
+            Tokens this key still holds from its other in‑flight requests.
+        """
+        return self.ledger.release(self)
+
+    def __bool__(self) -> bool:
+        """
+        Return ``True`` when the request actually fit the budget.
+        """
+        return self.allowed
+
+
+class TokenUsageLedger:
+    """
+    Per‑key token and cost counters.
+
+    Every method degrades instead of raising: a broken or missing Redis means
+    an in‑memory ledger (per worker), and an in‑memory ledger means the numbers
+    are still useful.  Callers never have to guard a ``record``.
+    """
+
+    def __init__(
+        self,
+        redis_client: Optional[Any] = None,
+        *,
+        retention_days: Optional[int] = None,
+        enabled: bool = True,
+    ) -> None:
+        """
+        Create a ledger.
+
+        Parameters
+        ----------
+        redis_client : Optional[Any]
+            Redis client to accumulate into; ``None`` builds one from the
+            ``LLM_ROUTER_AUTH_REDIS_*`` environment.
+        retention_days : Optional[int]
+            Lifetime of a bucket; defaults to ``LLM_ROUTER_USAGE_RETENTION_DAYS``
+            (40 days — the current month plus the previous one, so a report
+            read on the 2nd still sees the month that just ended).
+        enabled : bool
+            ``False`` turns the ledger off; Prometheus keeps working.
+        """
+        from llm_router_api.base.constants import USAGE_RETENTION_DAYS
+
+        self._lock = threading.Lock()
+        self._memory: Dict[str, Dict[str, Any]] = {}
+        self._retention_seconds = (
+            max(1, int(retention_days or USAGE_RETENTION_DAYS)) * 86400
+        )
+        self._enabled = enabled
+        self._reserve_lua: Optional[Any] = None
+        self._release_lua: Optional[Any] = None
+        self._redis = (
+            redis_client if redis_client is not None else _build_redis_client()
+        )
+        self._redis_broken = self._redis is None
+
+    # ------------------------------------------------------------------ #
+    # Introspection
+    # ------------------------------------------------------------------ #
+    @property
+    def backend(self) -> str:
+        """
+        Return the active backend: ``"redis"`` or ``"memory"``.
+        """
+        return (
+            "redis"
+            if self._redis is not None and not self._redis_broken
+            else "memory"
+        )
+
+    @property
+    def enabled(self) -> bool:
+        """
+        Return ``True`` when the ledger accumulates.
+        """
+        return self._enabled
+
+    # ------------------------------------------------------------------ #
+    # Write
+    # ------------------------------------------------------------------ #
+    def record(
+        self,
+        key_id: str,
+        model_name: str,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cost_usd: float = 0.0,
+        period: Optional[str] = None,
+    ) -> None:
+        """
+        Add one response to the key's bucket (and to the model's roll‑up).
+
+        Parameters
+        ----------
+        key_id : str
+            Key that authenticated the request.
+        model_name : str
+            Model that served it.
+        prompt_tokens : int
+            Prompt tokens reported by the provider.
+        completion_tokens : int
+            Completion tokens reported by the provider.
+        cost_usd : float
+            Estimated cost; ``0.0`` when the model has no price configured.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+        """
+        if not self._enabled:
+            return
+        prompt_tokens = int(prompt_tokens or 0)
+        completion_tokens = int(completion_tokens or 0)
+        if not prompt_tokens and not completion_tokens:
+            return
+
+        label = period or current_period()
+        increments: Dict[str, int] = {
+            FIELD_REQUESTS: 1,
+            FIELD_INPUT: prompt_tokens,
+            FIELD_OUTPUT: completion_tokens,
+            FIELD_COST: int(round(max(0.0, cost_usd) * MICRO_UNITS)),
+        }
+
+        buckets: List[Tuple[str, str]] = [
+            (bucket_key(key_id or ANONYMOUS_KEY_ID, label), "")
+        ]
+        if model_name:
+            buckets.append((model_bucket_key(model_name, label), model_name))
+
+        if self._record_redis(buckets, increments):
+            return
+        for bucket, name in buckets:
+            self._record_memory(bucket, increments, model_name=name)
+
+    def _record_redis(
+        self, buckets: List[Tuple[str, str]], increments: Dict[str, int]
+    ) -> bool:
+        """
+        Write the increments to Redis; return ``False`` to fall back.
+
+        Each bucket comes with the name it belongs to — empty for a key's own
+        bucket, the model's name for a roll‑up, whose key only carries the slug.
+        """
+        if self._redis is None:
+            return False
+        try:
+            pipe = self._redis.pipeline()
+            for bucket, name in buckets:
+                for field, value in increments.items():
+                    pipe.hincrby(bucket, field, value)
+                if name:
+                    pipe.hset(bucket, FIELD_MODEL_NAME, name)
+                pipe.expire(bucket, self._retention_seconds)
+            pipe.execute()
+            return True
+        except Exception as exc:  # a down Redis must not break the request
+            logger.debug("[usage] Redis ledger write failed: %s", exc)
+            self._redis_broken = True
+            return False
+
+    def _record_memory(
+        self, bucket: str, increments: Dict[str, int], model_name: str = ""
+    ) -> None:
+        """
+        Add the increments to the in‑memory ledger, and the name of a
+        roll‑up's model beside them.
+
+        The store holds ``Any`` rather than ``int`` because of that name: the
+        counters are ints, and the one field that is not a counter is text —
+        which is also how ``_read_bucket`` reads a bucket back.
+        """
+        with self._lock:
+            entry = self._memory.setdefault(bucket, {})
+            for field, value in increments.items():
+                entry[field] = entry.get(field, 0) + value
+            if model_name:
+                entry[FIELD_MODEL_NAME] = model_name
+
+    # ------------------------------------------------------------------ #
+    # Read
+    # ------------------------------------------------------------------ #
+    def used_tokens(self, key_id: str, period: Optional[str] = None) -> int:
+        """
+        Return the tokens (input + output) the key used in *period*.
+
+        This is the number the monthly token budget is checked against.
+
+        Parameters
+        ----------
+        key_id : str
+            Key id.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+
+        Returns
+        -------
+        int
+            Total tokens, ``0`` when nothing was recorded yet.
+        """
+        snapshot = self.snapshot(key_id=key_id, period=period, with_models=False)
+        return int(snapshot.get("total_tokens") or 0)
+
+    def used_totals(
+        self, key_id: str, period: Optional[str] = None
+    ) -> Tuple[int, float]:
+        """
+        Return the tokens *and* the cost the key used in *period*.
+
+        This is the **gate's** view: settled tokens *plus* what the key's
+        in‑flight requests are holding, so a burst of concurrent requests sees
+        each other instead of all passing the same check.  :meth:`snapshot`
+        deliberately stays the settled history — a report that counted holds
+        would show a number that goes down again.
+
+        Parameters
+        ----------
+        key_id : str
+            Key id.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+
+        Returns
+        -------
+        Tuple[int, float]
+            ``(tokens_used, cost_usd)``.  The token count includes the holds,
+            the cost is settled only — a hold is denominated in tokens, because
+            the price of the provider that will answer is not known yet.
+        """
+        snapshot = self.snapshot(key_id=key_id, period=period, with_models=False)
+        return (
+            int(snapshot.get("total_tokens") or 0)
+            + self.reserved_tokens(key_id, period),
+            float(snapshot.get("cost_usd") or 0.0),
+        )
+
+    def snapshot(
+        self,
+        key_id: Optional[str] = None,
+        period: Optional[str] = None,
+        with_models: bool = True,
+    ) -> Dict[str, Any]:
+        """
+        Return the usage of one key — or of every key — for one period.
+
+        Parameters
+        ----------
+        key_id : Optional[str]
+            Key to read; every recorded key when omitted.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+        with_models : bool
+            Also read the fleet‑wide per‑model roll‑ups.
+
+        Returns
+        -------
+        Dict[str, Any]
+            ``{"period", "key_id", "requests", "input_tokens",
+            "output_tokens", "total_tokens", "cost_usd", "backend"}``, plus
+            ``"by_model"`` when *with_models*.
+        """
+        label = period or current_period()
+        keys: List[str] = [key_id] if key_id else self._list_key_ids(label)
+
+        totals: Dict[str, int] = {
+            FIELD_REQUESTS: 0,
+            FIELD_INPUT: 0,
+            FIELD_OUTPUT: 0,
+            FIELD_COST: 0,
+        }
+        for found in keys:
+            data = self._read_bucket(bucket_key(found, label))
+            for field in totals:
+                totals[field] += int(data.get(field) or 0)
+
+        result: Dict[str, Any] = {
+            "period": label,
+            "key_id": key_id or "*",
+            "requests": totals[FIELD_REQUESTS],
+            "input_tokens": totals[FIELD_INPUT],
+            "output_tokens": totals[FIELD_OUTPUT],
+            "total_tokens": totals[FIELD_INPUT] + totals[FIELD_OUTPUT],
+            "cost_usd": round(totals[FIELD_COST] / MICRO_UNITS, 6),
+            "backend": self.backend,
+        }
+        if with_models:
+            result["by_model"] = self._model_rows(label)
+        return result
+
+    def _model_rows(self, label: str) -> List[Dict[str, Any]]:
+        """
+        Return the per‑model roll‑up rows recorded in *label*.
+
+        The names come from the buckets, not from their keys: a key holds the
+        slug, and a bucket written before the name was stored has nothing
+        better to show than that slug.
+        """
+        rows: List[Dict[str, Any]] = []
+        for slug in self._list_models(label):
+            data = self._read_bucket(model_bucket_key(slug, label))
+            if not data:
+                continue
+            model_name = str(data.get(FIELD_MODEL_NAME) or slug)
+            prompt = int(data.get(FIELD_INPUT) or 0)
+            completion = int(data.get(FIELD_OUTPUT) or 0)
+            rows.append(
+                {
+                    "model": model_name,
+                    "requests": int(data.get(FIELD_REQUESTS) or 0),
+                    "input_tokens": prompt,
+                    "output_tokens": completion,
+                    "total_tokens": prompt + completion,
+                    "cost_usd": round(
+                        int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                }
+            )
+        return rows
+
+    def _scan(self, pattern: str) -> List[str]:
+        """
+        Return the decoded keys matching *pattern*.
+        """
+        if self._redis is not None and not self._redis_broken:
+            try:
+                return [
+                    _decode(key)
+                    for key in self._redis.scan_iter(match=pattern, count=200)
+                ]
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.debug("[usage] Redis scan failed: %s", exc)
+                self._redis_broken = True
+        with self._lock:
+            return [key for key in self._memory if _memory_match(key, pattern)]
+
+    def _list_key_ids(self, label: str) -> List[str]:
+        """
+        Return the key ids that have a bucket in *label*.
+        """
+        found = set()
+        for key in self._scan(f"{USAGE_KEY_PREFIX}:*:{label}"):
+            parts = key.split(":")
+            # llm-router:usage:<key_id>:<period>.  The model roll‑ups and the
+            # reservation buckets are four/five parts deep and land here too —
+            # the length test is what keeps them out of the key list.
+            if len(parts) == 4 and parts[0] == "llm-router":
+                found.add(parts[2])
+        return sorted(found)
+
+    def _list_models(self, label: str) -> List[str]:
+        """
+        Return the model names that have a roll‑up in *label*.
+        """
+        prefix = f"{USAGE_KEY_PREFIX}:model:"
+        found = set()
+        for key in self._scan(f"{prefix}*:{label}"):
+            if not key.startswith(prefix):
+                continue
+            name = key[len(prefix) :].rsplit(f":{label}", 1)[0]
+            if name:
+                found.add(name)
+        return sorted(found)
+
+    def _read_bucket(self, bucket: str) -> Dict[str, Any]:
+        """
+        Read one bucket, from Redis first and memory as the fallback.
+
+        Counters come back as ints; the one field that is not a counter — the
+        name of a roll‑up bucket's model — comes back as the text it was
+        written as.
+        """
+        if self._redis is not None and not self._redis_broken:
+            try:
+                raw = self._redis.hgetall(bucket) or {}
+                if raw:
+                    data: Dict[str, Any] = {}
+                    for field, value in raw.items():
+                        name = _decode(field)
+                        data[name] = (
+                            str(_decode(value))
+                            if name == FIELD_MODEL_NAME
+                            else int(value or 0)
+                        )
+                    return data
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.debug("[usage] Redis read failed: %s", exc)
+                self._redis_broken = True
+        with self._lock:
+            return dict(self._memory.get(bucket, {}))
+
+    # ------------------------------------------------------------------ #
+    # Reservations
+    # ------------------------------------------------------------------ #
+    def reserved_tokens(self, key_id: str, period: Optional[str] = None) -> int:
+        """
+        Return the tokens *key_id* has reserved but not settled yet.
+
+        Parameters
+        ----------
+        key_id : str
+            Key id.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+
+        Returns
+        -------
+        int
+            Tokens held by the requests of this key that are still in flight.
+        """
+        data = self._read_bucket(reserve_bucket_key(key_id, period))
+        return int(data.get(FIELD_RESERVED) or 0)
+
+    def reserve_budget(
+        self,
+        key_id: str,
+        budget: int,
+        amount: int,
+        period: Optional[str] = None,
+    ) -> Optional[BudgetReservation]:
+        """
+        Hold *amount* tokens of a key's monthly budget for one request.
+
+        The hold is what closes the overshoot a budget gate leaves open: the
+        check reads the ledger *before* the request is served, so N concurrent
+        requests all see the same total and all pass.  A hold is visible to the
+        next request immediately, and :meth:`release` hands it back when the
+        answer reports what it really used.
+
+        Parameters
+        ----------
+        key_id : str
+            Key whose budget is drawn on.
+        budget : int
+            Monthly token budget the hold is checked against.
+        amount : int
+            Tokens this request holds until it settles.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+
+        Returns
+        -------
+        Optional[BudgetReservation]
+            The hold — ``allowed`` is ``False`` when even this request does not
+            fit, in which case nothing was reserved and ``settle`` is a no‑op.
+            ``None`` when there is nothing to hold: no estimate, or an estimate
+            at least as large as the whole monthly budget — a hold that big
+            could never be admitted, and the settled check has already decided.
+        """
+        label = period or current_period()
+        amount = max(0, int(amount or 0))
+        budget = int(budget or 0)
+        if not self._enabled:
+            return None
+        if amount <= 0 or amount >= budget:
+            return None
+        settled, held = self._settled_and_held(key_id, label)
+
+        if self._redis is not None and not self._redis_broken:
+            try:
+                allowed, held_after = self._reserve_script()(
+                    keys=[
+                        bucket_key(key_id, label),
+                        reserve_bucket_key(key_id, label),
+                    ],
+                    args=[amount, budget, RESERVE_TTL_SECONDS],
+                )
+                allowed = int(allowed) == 1
+                held = int(held_after or 0)
+            except Exception as exc:  # a down Redis must not block auth
+                logger.debug("[usage] Budget reserve failed: %s", exc)
+                self._redis_broken = True
+        else:
+            allowed = settled + held + amount <= budget
+            if allowed:
+                held += amount
+                self._record_memory(
+                    reserve_bucket_key(key_id, label), {FIELD_RESERVED: amount}
+                )
+
+        return BudgetReservation(
+            ledger=self,
+            key_id=key_id or ANONYMOUS_KEY_ID,
+            period=label,
+            amount=amount,
+            allowed=allowed,
+            held=held,
+        )
+
+    def release(self, reservation: BudgetReservation) -> int:
+        """
+        Hand one hold back and return what that key still holds.
+
+        Parameters
+        ----------
+        reservation : BudgetReservation
+            Hold to release; ignored when it was never allowed or already
+            released.
+
+        Returns
+        -------
+        int
+            Tokens still held by this key's other in‑flight requests.
+        """
+        if reservation is None or not reservation.allowed or reservation.settled:
+            return reservation.held if reservation is not None else 0
+        reservation.settled = True
+        bucket = reserve_bucket_key(reservation.key_id, reservation.period)
+        if self._redis is not None and not self._redis_broken:
+            try:
+                left = int(
+                    self._release_script()(keys=[bucket], args=[reservation.amount])
+                    or 0
+                )
+                reservation.held = left
+                return left
+            except Exception as exc:  # pragma: no cover - defensive
+                logger.debug("[usage] Budget release failed: %s", exc)
+                self._redis_broken = True
+        with self._lock:
+            entry = self._memory.get(bucket, {})
+            left = max(0, int(entry.get(FIELD_RESERVED) or 0) - reservation.amount)
+            if left:
+                entry[FIELD_RESERVED] = left
+            else:
+                entry.pop(FIELD_RESERVED, None)
+            reservation.held = left
+        return left
+
+    def _settled_and_held(self, key_id: str, label: str) -> Tuple[int, int]:
+        """
+        Return ``(settled tokens, held tokens)`` for one key and period.
+        """
+        bucket = self._read_bucket(bucket_key(key_id, label))
+        settled = int(bucket.get(FIELD_INPUT) or 0) + int(
+            bucket.get(FIELD_OUTPUT) or 0
+        )
+        held = self.reserved_tokens(key_id, label)
+        return settled, held
+
+    def _reserve_script(self) -> Any:
+        """
+        Return the registered reserve script, building it once.
+        """
+        script = getattr(self, "_reserve_lua", None)
+        if script is None and self._redis is not None:
+            script = self._redis.register_script(_RESERVE_LUA)
+            self._reserve_lua = script
+        return script
+
+    def _release_script(self) -> Any:
+        """
+        Return the registered release script, building it once.
+        """
+        script = getattr(self, "_release_lua", None)
+        if script is None and self._redis is not None:
+            script = self._redis.register_script(_RELEASE_LUA)
+            self._release_lua = script
+        return script
+
+
+def _memory_match(key: str, pattern: str) -> bool:
+    """
+    Match an in‑memory bucket key against a Redis ``SCAN`` pattern.
+    """
+    import fnmatch
+
+    return fnmatch.fnmatch(key, pattern)
+
+
+class UsageReporter:
+    """
+    Reports the token usage of **one request** to every destination.
+
+    The dispatcher builds one for a non‑streaming answer and
+    :mod:`~llm_router_api.core.usage_tap` one per stream attempt, so
+    :meth:`record` runs once per successful provider answer.
+    """
+
+    def __init__(
+        self,
+        metrics: Optional[Any] = None,
+        provider: Optional[Any] = None,
+        key_id: Optional[str] = None,
+        ledger: Optional[TokenUsageLedger] = None,
+        reservation: Optional[BudgetReservation] = None,
+    ) -> None:
+        """
+        Create a reporter.
+
+        Parameters
+        ----------
+        metrics : Optional[Any]
+            :class:`~llm_router_api.core.router_metrics.RouterMetrics`, or
+            ``None`` when Prometheus is off.
+        provider : Optional[Any]
+            The :class:`~llm_router_api.core.model_handler.ApiModel` that
+            answered; it carries ``name``, ``api_type``, ``id`` and ``pricing``.
+        key_id : Optional[str]
+            Key that authenticated the request; read from ``flask.g`` when
+            omitted.
+        ledger : Optional[TokenUsageLedger]
+            Ledger to accumulate into; the process‑wide one when omitted.
+        reservation : Optional[BudgetReservation]
+            Budget hold this request took while it was being authorized,
+            released once the counts are in.  Read from ``flask.g`` when
+            omitted, which is why it has to be resolved here and not when the
+            stream ends.
+        """
+        self._metrics = metrics
+        self._provider = provider
+        self._key_id = key_id
+        self._ledger = ledger if ledger is not None else get_usage_ledger()
+        self._reservation = (
+            reservation if reservation is not None else current_reservation()
+        )
+        self.recorded = False
+
+    @property
+    def reservation(self) -> Optional[BudgetReservation]:
+        """
+        Return the budget hold this reporter will release, if any.
+        """
+        return self._reservation
+
+    @property
+    def key_id(self) -> str:
+        """
+        Return the key id this reporter attributes usage to.
+        """
+        return self._key_id or current_key_id()
+
+    def record(self, prompt_tokens: int, completion_tokens: int) -> None:
+        """
+        Record one response.
+
+        Parameters
+        ----------
+        prompt_tokens : int
+            Prompt tokens reported by the provider.
+        completion_tokens : int
+            Completion tokens reported by the provider.
+        """
+        prompt_tokens = int(prompt_tokens or 0)
+        completion_tokens = int(completion_tokens or 0)
+        if not prompt_tokens and not completion_tokens:
+            # Nothing to count — but the hold still has to go back, or an
+            # empty answer would tie up the budget until the bucket expires.
+            if self._reservation is not None:
+                _safe_release(self._reservation, 0)
+            return
+
+        provider = self._provider
+        model_name = getattr(provider, "name", "") or ""
+        provider_type = getattr(provider, "api_type", "") or "unknown"
+        provider_id = getattr(provider, "id", "") or ""
+        pricing = getattr(provider, "pricing", None)
+
+        input_cost = 0.0
+        output_cost = 0.0
+        if pricing is not None and pricing.is_known():
+            input_cost = pricing.cost_usd(prompt_tokens, 0)
+            output_cost = pricing.cost_usd(0, completion_tokens)
+        cost_usd = input_cost + output_cost
+
+        metrics = self._metrics
+        if metrics is not None:
+            if prompt_tokens:
+                _safe_record(
+                    metrics.record_tokens,
+                    model_name=model_name,
+                    direction="input",
+                    count=prompt_tokens,
+                    provider_type=provider_type,
+                )
+            if completion_tokens:
+                _safe_record(
+                    metrics.record_tokens,
+                    model_name=model_name,
+                    direction="output",
+                    count=completion_tokens,
+                    provider_type=provider_type,
+                )
+            for direction, usd in (("input", input_cost), ("output", output_cost)):
+                if usd:
+                    _safe_record(
+                        metrics.record_cost,
+                        model_name=model_name,
+                        direction=direction,
+                        usd=round(usd, 8),
+                        provider_type=provider_type,
+                        provider_id=provider_id,
+                    )
+
+        self._ledger.record(
+            key_id=self.key_id,
+            model_name=model_name,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            cost_usd=cost_usd,
+        )
+        self.recorded = True
+
+        # The hold is handed back *after* the real usage is in, so the key is
+        # never briefly under‑counted: for that one moment the budget counts
+        # both the hold and the answer, which errs high, not low.  A request
+        # that never gets here (every provider failed, the worker died) simply
+        # keeps its hold until the reservation bucket expires.
+        if self._reservation is not None:
+            _safe_release(self._reservation, prompt_tokens + completion_tokens)
+
+
+def _safe_release(reservation: BudgetReservation, actual_tokens: int) -> None:
+    """
+    Release a budget hold without letting it break the request that reports.
+
+    Parameters
+    ----------
+    reservation : BudgetReservation
+        Hold to release.
+    actual_tokens : int
+        Tokens the answer used; the release itself only needs the hold.
+    """
+    try:
+        reservation.settle(actual_tokens)
+    except Exception as exc:  # a broken release must not break accounting
+        logger.debug("[usage] Budget release failed: %s", exc)
+
+
+def _safe_record(func: Any, **kwargs: Any) -> None:
+    """
+    Call a metrics recorder without letting it break the request.
+    """
+    try:
+        func(**kwargs)
+    except Exception:  # pylint: disable=broad-exception-caught
+        pass  # metrics must never break the request
+
+
+_LEDGER: Optional[TokenUsageLedger] = None
+_LEDGER_LOCK = threading.Lock()
+
+
+def get_usage_ledger() -> TokenUsageLedger:
+    """
+    Return the process‑wide ledger, built on first use.
+    """
+    global _LEDGER  # pylint: disable=global-statement
+    if _LEDGER is None:
+        with _LEDGER_LOCK:
+            if _LEDGER is None:
+                from llm_router_api.base.constants import USAGE_TRACKING
+
+                _LEDGER = TokenUsageLedger(enabled=USAGE_TRACKING)
+    return _LEDGER

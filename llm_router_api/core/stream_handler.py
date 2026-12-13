@@ -20,6 +20,7 @@ from llm_router_api.base.constants_base import OPENAI_COMPATIBLE_PROVIDERS
 from llm_router_api.core.api_types.bedrock import BedrockConverters
 from llm_router_api.core.http_session import get_http_session, http_timeout
 from llm_router_api.core.api_types.dispatcher import ApiTypesDispatcher
+from llm_router_api.core.usage_tap import UsageTap
 from llm_router_api.core.api_types.eventstream import (
     AwsEventStreamError,
     iter_events,
@@ -113,6 +114,7 @@ def _open_stream(
     url: str,
     payload: Dict[str, Any],
     headers: Dict[str, Any],
+    api_model_provider: Optional[Any] = None,
 ) -> Response:
     """
     Issue the streaming request of a provider.
@@ -121,26 +123,63 @@ def _open_stream(
     connect timeout, DNS failure...), i.e. nothing was produced for the client,
     so it becomes a failover signal (see :func:`_pre_content_failure`) instead
     of a stream error.
+
+    When *api_model_provider* is given, the response comes back tapped
+    (:class:`~llm_router_api.core.usage_tap.UsageTap`): the tap asks an
+    OpenAI‑compatible provider for ``usage`` and sniffs it out of the raw bytes,
+    which is the one place every conversion path passes through.
     """
+    tap = (
+        UsageTap.build(endpoint, api_model_provider)
+        if api_model_provider is not None
+        else None
+    )
+    if tap is not None:
+        payload = tap.prepare_payload(payload)
+
     timeout = http_timeout(endpoint.timeout)
     try:
         if method == "POST":
-            return get_http_session().post(
+            response = get_http_session().post(
                 url,
                 json=payload,
                 timeout=timeout,
                 stream=True,
                 headers=headers,
             )
-        return get_http_session().get(
-            url,
-            params=payload,
-            timeout=timeout,
-            stream=True,
-            headers=headers,
-        )
+        else:
+            response = get_http_session().get(
+                url,
+                params=payload,
+                timeout=timeout,
+                stream=True,
+                headers=headers,
+            )
     except requests.RequestException as exc:
         raise _pre_content_failure(exc) from exc
+
+    return tap.wrap(response) if tap is not None else response
+
+
+def _tapped_lines(response: Response, tap: Optional[UsageTap]) -> Iterator[Any]:
+    """
+    Relay provider lines to a :class:`~llm_router_api.core.usage_tap.UsageTap`.
+
+    Used by the streams that open their own request instead of going through
+    :func:`_open_stream` (Anthropic SSE, Vertex SSE, Bedrock event frames).
+    With no tap this is a plain ``iter_lines``; the tap is closed when the
+    relay ends, so a stream that fails, ends or is abandoned by the client all
+    account for their usage exactly once.
+    """
+    if tap is None:
+        yield from response.iter_lines()
+        return
+    try:
+        for line in response.iter_lines():
+            tap.feed(line if isinstance(line, bytes) else str(line).encode())
+            yield line
+    finally:
+        tap.close()
 
 
 def _guarded_body(items: Iterator[Any]) -> Iterator[Any]:
@@ -363,6 +402,7 @@ class StreamHandler:
                     endpoint=endpoint,
                     payload=payload,
                     headers=headers,
+                    api_model_provider=api_model_provider,
                 )
             except requests.RequestException as exc:
                 self._log_request_error(endpoint, exc)
@@ -532,6 +572,11 @@ class StreamHandler:
         headers["Accept"] = "text/event-stream"
         headers["anthropic-version"] = "2023-06-01"
 
+        # Anthropic reports usage twice — ``message_start`` carries the input
+        # count, ``message_delta`` the output one — and never asks to be told,
+        # so the tap only has to read; no ``stream_options`` is injected.
+        tap = UsageTap.build(endpoint, api_model_provider)
+
         def _iter() -> Iterator[bytes]:
             with self._model_unsetter(
                 endpoint, payload, api_model_provider, options
@@ -550,7 +595,7 @@ class StreamHandler:
                         raise _pre_content_failure(exc) from exc
                     _raise_for_status(response)
 
-                    for line in _guarded_body(response.iter_lines()):
+                    for line in _guarded_body(_tapped_lines(response, tap)):
                         if not line:
                             continue
 
@@ -684,6 +729,8 @@ class StreamHandler:
 
         headers["Accept"] = "text/event-stream"
 
+        tap = UsageTap.build(endpoint, api_model_provider)
+
         def _iter() -> Iterator[bytes]:
             with self._model_unsetter(
                 endpoint, payload, api_model_provider, options
@@ -715,7 +762,7 @@ class StreamHandler:
                     )
                     finish_sent = False
                     done_sent = False
-                    for line in _guarded_body(response.iter_lines()):
+                    for line in _guarded_body(_tapped_lines(response, tap)):
                         if not line:
                             continue
 
@@ -827,6 +874,11 @@ class StreamHandler:
         signed_headers.setdefault("Content-Type", "application/json")
         signed_headers["Accept"] = "application/vnd.amazon.eventstream"
 
+        # The body is an Amazon event stream, not text: there are no lines to
+        # sniff, so the tap is fed with the *decoded* frames instead and reads
+        # the ``metadata`` event.
+        tap = UsageTap.build(endpoint, api_model_provider)
+
         def _iter() -> Iterator[bytes]:
             with self._model_unsetter(
                 endpoint, payload, api_model_provider, options
@@ -861,6 +913,8 @@ class StreamHandler:
                         for event_type, event in iter_events(
                             _guarded_body(response.iter_content(chunk_size=8192))
                         ):
+                            if tap is not None:
+                                tap.feed_event(event_type, event)
                             converted = BedrockConverters.FromBedrock.convert_event(
                                 event_type, event, ctx
                             )
@@ -881,6 +935,9 @@ class StreamHandler:
                         err = {"error": sanitize_error_message(str(exc))}
                         yield f"data: {json.dumps(err)}\n\n".encode("utf-8")
                         return
+                    finally:
+                        if tap is not None:
+                            tap.close()
 
                     # Bedrock closes with ``messageStop``/``metadata``, which this
                     # conversion turns into the terminal chunk only here: no
@@ -901,9 +958,11 @@ class StreamHandler:
 
     @staticmethod
     def _passthrough_stream(
-        method, url, endpoint, payload, headers
+        method, url, endpoint, payload, headers, api_model_provider=None
     ) -> Iterator[bytes]:
-        resp = _open_stream(endpoint, method, url, payload, headers)
+        resp = _open_stream(
+            endpoint, method, url, payload, headers, api_model_provider
+        )
 
         with resp as r:
             _raise_for_status(r)
@@ -938,7 +997,14 @@ class StreamHandler:
                 endpoint, payload, api_model_provider, options
             ):
                 try:
-                    req = _open_stream(endpoint, method, url, payload, headers)
+                    req = _open_stream(
+                        endpoint,
+                        method,
+                        url,
+                        payload,
+                        headers,
+                        api_model_provider,
+                    )
                     with req as resp:
                         _raise_for_status(resp)
                         yield from _guarded_body(
@@ -983,7 +1049,14 @@ class StreamHandler:
                 options=options,
             ):
                 try:
-                    ctx = _open_stream(endpoint, method, url, payload, headers)
+                    ctx = _open_stream(
+                        endpoint,
+                        method,
+                        url,
+                        payload,
+                        headers,
+                        api_model_provider,
+                    )
                     with ctx as resp:
                         _raise_for_status(resp)
                         for raw_line in _guarded_body(
@@ -1179,7 +1252,14 @@ class StreamHandler:
                 endpoint, payload, api_model_provider, options
             ):
                 try:
-                    resp = _open_stream(endpoint, method, url, payload, headers)
+                    resp = _open_stream(
+                        endpoint,
+                        method,
+                        url,
+                        payload,
+                        headers,
+                        api_model_provider,
+                    )
 
                     with resp:
                         _raise_for_status(resp)
@@ -1288,7 +1368,14 @@ class StreamHandler:
                     ).encode("utf-8")
 
                 try:
-                    ctx = _open_stream(endpoint, method, url, payload, headers)
+                    ctx = _open_stream(
+                        endpoint,
+                        method,
+                        url,
+                        payload,
+                        headers,
+                        api_model_provider,
+                    )
 
                     with ctx as resp:
                         _raise_for_status(resp)

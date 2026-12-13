@@ -60,6 +60,9 @@ class AuthCommand(BaseCommand):
     DEFAULT_SEED_FILE = str(SEED_DIR / "configs" / "auth" / "memory-keys.json")
     PRESET_FILE_NAME = "rate_limiting-policies.json"
 
+    #: Placeholder for "this key has never been rotated" in ``key list``.
+    ROTATION_DASH = "—"
+
     # ---- Built-in rate-limit presets (class-level constant) ---------------
 
     _BUILTIN_RATE_LIMIT_PRESETS: List[Dict[str, Any]] = [
@@ -644,6 +647,36 @@ class AuthCommand(BaseCommand):
         print(f"Policy: {policy}")
         return 0
 
+    @classmethod
+    def _rotation_cell(cls, key: Dict[str, Any]) -> str:
+        """
+        The rotation state of one key, as a ``key list`` cell.
+
+        Four states are worth telling apart: a live key, one disabled by hand,
+        the old key of a rotation whose grace window is **still open** (it
+        answers requests until ``grace_until``), and one whose window has
+        closed — past that timestamp its plaintext stops working.
+
+        Parameters
+        ----------
+        key : Dict[str, Any]
+            One record from ``list_keys``.
+
+        Returns
+        -------
+        str
+            ``—``, ``disabled``, ``grace <ts>`` or ``retired``.
+        """
+
+        if key.get("is_active"):
+            return cls.ROTATION_DASH
+        if not key.get("rotated_to"):
+            return "disabled"
+        grace = key.get("grace_until")
+        if grace and time.time() < float(grace):
+            return f"grace {float(grace):.0f}"
+        return "retired"
+
     def _key_list(self, args: Any) -> int:
         """
         Handle the ``list`` subcommand.
@@ -668,14 +701,15 @@ class AuthCommand(BaseCommand):
                 k.get("policy_name", ""),
                 "yes" if k.get("is_active") else "no",
                 f"{k['expires_at']:.0f}" if k.get("expires_at") else "none",
+                self._rotation_cell(k),
             )
             for k in keys
         ]
         print(
             self._render_table(
-                ("KEY_ID", "PREFIX", "POLICY", "ACTIVE", "EXPIRES"),
+                ("KEY_ID", "PREFIX", "POLICY", "ACTIVE", "EXPIRES", "ROTATION"),
                 rows,
-                min_widths=(8, 8, 8, 7, 10),
+                min_widths=(8, 8, 8, 7, 10, 8),
                 gap=" ",
             )
         )
@@ -707,9 +741,18 @@ class AuthCommand(BaseCommand):
             return self.fail(error)
 
         self._persist_seeds(store)
+        until = time.time() + max(0, args.grace)
         print(f"Rotated key {args.key_id} -> new key:")
         print(new_key)
         print("\n⚠️  This key is displayed ONCE. Store it securely!")
+        # The overlap is the point of a rotation: both keys work until the
+        # grace window closes, and after that only the new one does.
+        print(
+            f"Old key {args.key_id} keeps working until "
+            f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(until))} "
+            f"({until:.0f})"
+        )
+        print("Hand out the new key, then let the old one lapse.")
         return 0
 
     # ------------------------------------------------------------------ #

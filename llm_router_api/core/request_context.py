@@ -13,7 +13,9 @@ failover) import it, so it must not import either of them.
 """
 
 import contextvars
+import re
 import time
+import uuid
 
 from typing import Optional
 
@@ -23,6 +25,104 @@ from typing import Optional
 request_start_time: "contextvars.ContextVar[Optional[float]]" = (
     contextvars.ContextVar("llm_router_request_start_time", default=None)
 )
+
+#: Id of the request in flight, so that a log line, a metric label and a
+#: support ticket can all be pointed at the same request.
+request_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "llm_router_request_id", default=None
+)
+
+#: Longest accepted request id, in characters.  Generous next to a UUID, and
+#: short enough that a client cannot pad a log line with one.
+REQUEST_ID_MAX_LENGTH = 128
+
+#: What a request id may be made of.  A client-supplied id ends up in log
+#: lines and back out of a response header, so it is *matched*, not trusted:
+#: whitespace, a colon or a control character means the id is ours, not
+#: theirs.
+REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,127}\Z")
+
+
+def new_request_id() -> str:
+    """
+    Return a fresh request id.
+
+    Returns
+    -------
+    str
+        32 lowercase hex characters — a UUID without the dashes, which keeps
+        ids readable when pasted into a log search.
+    """
+
+    return uuid.uuid4().hex
+
+
+def sanitize_request_id(value: Optional[object]) -> Optional[str]:
+    """
+    Return *value* when it is a usable request id, else ``None``.
+
+    Parameters
+    ----------
+    value : Optional[object]
+        Whatever a client or a caller handed in.
+
+    Returns
+    -------
+    Optional[str]
+        The stripped id when it is a string within
+        :data:`REQUEST_ID_MAX_LENGTH` and matches
+        :data:`REQUEST_ID_PATTERN`, else ``None``.
+    """
+
+    if not isinstance(value, str):
+        return None
+    candidate = value.strip()
+    if not candidate or len(candidate) > REQUEST_ID_MAX_LENGTH:
+        return None
+    if REQUEST_ID_PATTERN.match(candidate) is None:
+        return None
+    return candidate
+
+
+def start_request_id(value: Optional[object] = None) -> str:
+    """
+    Put *value* — or a fresh id — into the request context.
+
+    A client that sends its own id gets it back, which is the point: the
+    identifier of a request is only useful if the system that started it can
+    find its way through the router's logs too.
+
+    Parameters
+    ----------
+    value : Optional[object], default None
+        Client-supplied id, already sanitized or not; anything unusable is
+        replaced by :func:`new_request_id`.
+
+    Returns
+    -------
+    str
+        The id now in the context.
+    """
+
+    ident = sanitize_request_id(value) or new_request_id()
+    request_id.set(ident)
+    return ident
+
+
+def current_request_id() -> Optional[str]:
+    """
+    Return the id of the request in flight, or ``None``.
+
+    ``None`` means "no request context" — a background job, a warm-up, a
+    test — and callers must render it as such rather than as an empty string.
+
+    Returns
+    -------
+    Optional[str]
+        The request id, or ``None``.
+    """
+
+    return request_id.get()
 
 
 def start_request(now: Optional[float] = None) -> float:

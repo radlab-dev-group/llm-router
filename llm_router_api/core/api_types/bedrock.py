@@ -793,7 +793,7 @@ class BedrockConverters:
             if isinstance(override, dict) and override:
                 # Operator-supplied template; ``{input}`` placeholders are not
                 # interpreted — supply a static document or use a family we know.
-                body = dict(override)
+                body: Dict[str, Any] = dict(override)
                 if len(texts) == 1:
                     body.setdefault("inputText", texts[0])
                 return body
@@ -820,7 +820,7 @@ class BedrockConverters:
                         "input per request; send a single string or use a model "
                         "that supports batches."
                     )
-                body: Dict[str, Any] = {"inputText": texts[0]}
+                body = {"inputText": texts[0]}
                 if dimensions and family == "titan":
                     body["dimensions"] = dimensions
                 return body

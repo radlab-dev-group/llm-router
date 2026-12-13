@@ -19,7 +19,7 @@ analysis tools such as ``mypy`` and IDEs like PyCharm.
 
 from __future__ import annotations
 
-from typing import Dict
+from typing import Any, Dict
 
 from llm_router_api.core.api_types.types_i import ApiTypesI
 
@@ -108,7 +108,7 @@ class OllamaConverters:
         """
 
         @staticmethod
-        def convert_embedding(response: Dict) -> Dict:
+        def convert_embedding(response: Dict[str, Any]) -> Dict[str, Any]:
             """
             Translate an OpenAI embedding payload to Ollama’s format.
 

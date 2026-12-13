@@ -64,6 +64,70 @@ def _provider(**overrides):
     return base
 
 
+class TestLocalProvider:
+    """
+    A provider that answers **without a host** (``api_type: mock``).
+
+    There is nothing to ping: it is healthy by construction, so a ping would
+    only report it unreachable for lack of an address and take it out of the
+    active pool.
+    """
+
+    def test_it_is_available_without_a_ping(self):
+        monitor, redis_client = _make_monitor()
+        with mock.patch("requests.Session.get") as fake_get:
+            monitor._check_and_update_status(
+                _provider(api_type="mock", api_host=""), "availability:m1"
+            )
+        assert redis_client.hget("availability:m1", "prov-1") == "true"
+        fake_get.assert_not_called()
+
+    def test_the_reason_says_why(self):
+        monitor, redis_client = _make_monitor()
+        monitor._check_and_update_status(
+            _provider(api_type="mock", api_host="mock://local"), "availability:m1"
+        )
+        assert (
+            redis_client.hget("availability:reason", "prov-1") == "answers_locally"
+        )
+
+    def test_it_is_available_even_without_a_host_at_all(self):
+        monitor, redis_client = _make_monitor()
+        provider = _provider(api_type="mock")
+        provider.pop("api_host")
+        monitor._check_and_update_status(provider, "availability:m1")
+        assert redis_client.hget("availability:m1", "prov-1") == "true"
+
+    def test_a_real_provider_is_still_pinged(self):
+        monitor, redis_client = _make_monitor()
+        with mock.patch(
+            "requests.Session.get",
+            return_value=_FakeResp(200),
+        ) as fake_get:
+            monitor._check_and_update_status(_provider(), "availability:m1")
+        assert redis_client.hget("availability:m1", "prov-1") == "true"
+        fake_get.assert_called_once()
+
+    def test_the_case_of_the_type_is_ignored(self):
+        monitor, redis_client = _make_monitor()
+        with mock.patch("requests.Session.get") as fake_get:
+            monitor._check_and_update_status(
+                _provider(api_type="  Mock "), "availability:m1"
+            )
+        assert redis_client.hget("availability:m1", "prov-1") == "true"
+        fake_get.assert_not_called()
+
+    def test_a_previous_failure_does_not_linger(self):
+        """The hysteresis counter of a local provider stays at zero."""
+        monitor, redis_client = _make_monitor()
+        monitor._consecutive_failures["prov-1"] = 5
+        monitor._check_and_update_status(
+            _provider(api_type="mock", api_host=""), "availability:m1"
+        )
+        assert monitor._consecutive_failures["prov-1"] == 0
+        assert redis_client.hget("availability:m1", "prov-1") == "true"
+
+
 class TestAvailabilityContract:
     def test_200_is_available(self):
         monitor, redis_client = _make_monitor()

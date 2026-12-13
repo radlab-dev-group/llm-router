@@ -44,7 +44,7 @@ from urllib.parse import quote, urlsplit
 logger = logging.getLogger(__name__)
 
 try:  # optional dependency – see the module docstring
-    import boto3  # type: ignore[import-not-found]
+    import boto3
 except ImportError:  # pragma: no cover - exercised via mock in tests
     boto3 = None
 

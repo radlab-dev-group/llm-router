@@ -109,6 +109,9 @@ Only the fields required by the router are needed: `id`, `api_host`, `api_token`
 and optionally `model_path`.
 
 **Configuration Details** – see the full schema and a ready‑made example in [MODELS_CONFIG.md](docs/MODELS_CONFIG.md).
+The file is also checked when it is loaded — against
+[`models-config.schema.json`](resources/schemas/models-config.schema.json) and the rules a schema cannot express — and
+offline with `llm-router config validate`.
 
 ---
 
@@ -181,6 +184,10 @@ For details on how to enable and configure keep‑alive, refer to the dedicated 
 3. **Update Constants (optional)**  
    If you need a new balance strategy, extend `BalanceStrategies` in `constants_base.py`.
 
+A provider does not have to be a host: `api_type: mock` answers from the router
+itself, which is how the whole thing is exercised without an LLM behind it. See
+[`mock`](./docs/MODELS_CONFIG.md) in the model configuration docs.
+
 ### Adding a New Endpoint
 
 1. Choose a base class:
@@ -216,6 +223,18 @@ See **[ROUTING_METRICS.md](./docs/ROUTING_METRICS.md)** for the full list of 10 
 example PromQL queries, and Grafana dashboard snippets.
 
 You can scrape this endpoint with a Prometheus server or query it manually.
+
+---
+
+## Request Tracing
+
+Every request gets an id — `X-Request-ID` off the request, or one minted for it — echoed on the
+response and stamped onto every log record, so a single grep returns one whole request across the
+router. Optionally continued from a caller's W3C `traceparent`, and recorded as OpenTelemetry spans
+when that is installed.
+
+See **[TRACING.md](./docs/TRACING.md)** for the header contract, the sanitising rules and the log
+format.
 
 ---
 

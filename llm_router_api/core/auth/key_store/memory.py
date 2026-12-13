@@ -41,6 +41,9 @@ from llm_router_api.core.auth.key_store._record_helpers import (
     apply_rate_limit_override,
     gen_key_prefix,
     gen_sha256_index,
+    rotation_grace_open,
+    rotation_new_record,
+    rotation_retired_record,
 )
 
 
@@ -131,8 +134,12 @@ class MemoryKeyStore(KeyStoreInterface):
                 "expires_at": rec.get("expires_at"),
                 "last_used_at": rec.get("last_used_at"),
                 "is_active": is_active,
-                "rotate_at": None,
-                "grace_until": None,
+                # Carried over as written: a key that was rotated just before a
+                # restart is still inside its grace window, and a seed reload
+                # that cleared it would cut the old key off on the spot.
+                "rotate_at": rec.get("rotate_at"),
+                "grace_until": rec.get("grace_until"),
+                "rotated_to": rec.get("rotated_to"),
                 "metadata": rec.get("metadata", {}),
             }
             self._keys[key_id] = api_record
@@ -162,6 +169,11 @@ class MemoryKeyStore(KeyStoreInterface):
                 "is_active": rec.get("is_active", True),
                 "expires_at": rec.get("expires_at"),
                 "created_at": rec.get("created_at"),
+                # The rotation state has to survive the round trip: the seed
+                # file *is* the memory store's durability.
+                "rotate_at": rec.get("rotate_at"),
+                "grace_until": rec.get("grace_until"),
+                "rotated_to": rec.get("rotated_to"),
                 "metadata": rec.get("metadata", {}),
             }
             for rec in self._keys.values()
@@ -207,7 +219,10 @@ class MemoryKeyStore(KeyStoreInterface):
             )
             return None
         record = self._keys.get(key_id)
-        if record is None or not record.get("is_active", True):
+        # Active, or retired with the rotation grace window still open: the
+        # middleware is what turns "retired" into a 401, and it can only do
+        # that for a record it was handed.
+        if record is None or not rotation_grace_open(record):
             return None
         stored_hash = record.get("key_hash")
         if not stored_hash or not bcrypt.checkpw(
@@ -279,31 +294,28 @@ class MemoryKeyStore(KeyStoreInterface):
 
         new_id = f"{key_id}-rotated-{int(time.time())}"
         now = time.time()
-        new_record = {
-            **old,
-            "key_id": new_id,
-            "key_hash": new_hash,
-            "key_index": new_index,
-            "key_prefix": gen_key_prefix(new_plain),
-            "created_at": now,
-            "is_active": True,
-            "grace_until": old.get("expires_at") or (now + grace_period),
-            "expires_at": old.get("expires_at"),
-        }
-        new_record.pop("key_plain", None)  # never carry plaintext forward
+        new_record = rotation_new_record(
+            old,
+            new_id=new_id,
+            key_prefix=gen_key_prefix(new_plain),
+            now=now,
+            key_hash=new_hash,
+            key_index=new_index,
+        )
         self._keys[new_id] = new_record
         self._by_hash[new_hash] = new_id
         self._by_sha256[new_index] = new_id
 
-        # Invalidate old
-        old["is_active"] = False
-        old["rotated_to"] = new_id
-        # Remove from lookups so the old key fails auth
-        if old["key_hash"] in self._by_hash:
-            del self._by_hash[old["key_hash"]]
-        old_index = old.get("key_index")
-        if old_index and self._by_sha256.get(old_index) == key_id:
-            del self._by_sha256[old_index]
+        # Retire the old key, but keep it *findable*: the middleware reads
+        # ``grace_until`` off the record it looked up, so dropping it from the
+        # lookups here would end the grace window before it started.
+        retired = rotation_retired_record(
+            old, new_id=new_id, now=now, grace_period=grace_period
+        )
+        self._keys[key_id] = retired
+        self._by_hash[retired["key_hash"]] = key_id
+        if retired.get("key_index"):
+            self._by_sha256[retired["key_index"]] = key_id
 
         return new_plain
 
@@ -378,6 +390,11 @@ class MemoryKeyStore(KeyStoreInterface):
                 "is_active": r.get("is_active", True),
                 "created_at": r.get("created_at"),
                 "expires_at": r.get("expires_at"),
+                # A listing is where an operator reads the rotation state, so
+                # it has to carry it.
+                "rotate_at": r.get("rotate_at"),
+                "grace_until": r.get("grace_until"),
+                "rotated_to": r.get("rotated_to"),
             }
             for r in self._keys.values()
         ]

@@ -9,6 +9,7 @@ separate files (`test_memory_key_store.py`, etc.).
 from __future__ import annotations
 
 import uuid
+import time
 import pytest
 import bcrypt
 
@@ -335,6 +336,19 @@ def vault_store(vault_client: _MockVaultClient) -> Dict[str, Any]:
     return {"store": store, "type": "vault", "mock_vault": vault_client}
 
 
+@pytest.fixture()
+def vault_store_with_index(vault_store: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    The same VaultKeyStore, with the Redis reverse index switched on.
+
+    That is how Vault runs in production: the index is the path a plaintext
+    lookup normally takes, and the one a rotation used to delete.
+    """
+
+    vault_store["store"]._redis = FakeRedis()
+    return vault_store
+
+
 # ---------------------------------------------------------------------------
 # Parametrized fixture that yields all three backends
 # ---------------------------------------------------------------------------
@@ -619,6 +633,169 @@ class TestRotateKey:
         keys_after = asyncio_run(store.list_keys())
         active_after = [k for k in keys_after if k.get("is_active")]
         assert len(active_after) == 1  # only the new key is active
+
+    def test_old_key_still_resolves_during_grace(
+        self, key_store: Dict[str, Any]
+    ) -> None:
+        """
+        A rotation overlaps instead of cutting over.
+
+        The old plaintext has to keep resolving to a record while its grace
+        window is open, because that record is the only place the auth
+        middleware can read ``grace_until`` from — a store that drops the
+        lookup here has rotated the key with no overlap at all.
+        """
+
+        store = key_store["store"]
+        plain = "sk-rotate-grace-" + uuid.uuid4().hex[:8]
+        asyncio_run(store.create_key({"key_plain": plain}))
+
+        keys_before = asyncio_run(store.list_keys())
+        old_id = [k["key_id"] for k in keys_before if k.get("is_active")][0]
+
+        started = time.time()
+        new_plain = asyncio_run(store.rotate_key(old_id, grace_period=600))
+
+        retired = asyncio_run(store.get_key_by_plain(plain))
+        assert retired is not None, "old plaintext must resolve during its grace"
+        assert retired["is_active"] is False
+        assert retired["rotated_to"] is not None
+        assert retired["rotated_to"].startswith(old_id + "-rotated-")
+        assert started + 595 <= retired["grace_until"] <= time.time() + 600
+
+        fresh = asyncio_run(store.get_key_by_plain(new_plain))
+        assert fresh is not None, "the new plaintext must resolve right away"
+        assert fresh["is_active"] is True
+        assert fresh["rotate_at"] is None
+        assert fresh["grace_until"] is None
+        assert fresh["rotated_to"] is None
+
+    def test_old_key_stops_resolving_when_grace_closes(
+        self, key_store: Dict[str, Any]
+    ) -> None:
+        """The window is a window: zero grace means it is already shut."""
+
+        store = key_store["store"]
+        plain = "sk-rotate-shut-" + uuid.uuid4().hex[:8]
+        asyncio_run(store.create_key({"key_plain": plain}))
+
+        keys_before = asyncio_run(store.list_keys())
+        old_id = [k["key_id"] for k in keys_before if k.get("is_active")][0]
+
+        asyncio_run(store.rotate_key(old_id, grace_period=0))
+
+        assert asyncio_run(store.get_key_by_plain(plain)) is None
+
+    def test_rotation_carries_the_policy_override(
+        self, key_store: Dict[str, Any]
+    ) -> None:
+        """
+        The successor is the same tenant with a new secret.
+
+        The override, the policy and the expiry are what the tenant configured;
+        losing them on rotation would silently re-default a key that has been
+        tuned by hand.
+        """
+
+        store = key_store["store"]
+        plain = "sk-rotate-override-" + uuid.uuid4().hex[:8]
+        asyncio_run(
+            store.create_key(
+                {
+                    "key_plain": plain,
+                    "policy_name": "pro",
+                    "policy_override": {"rate_limit": 7},
+                }
+            )
+        )
+
+        keys_before = asyncio_run(store.list_keys())
+        old_id = [k["key_id"] for k in keys_before if k.get("is_active")][0]
+
+        new_plain = asyncio_run(store.rotate_key(old_id, grace_period=60))
+
+        record = asyncio_run(store.get_key_by_plain(new_plain))
+        assert record is not None
+        assert record["policy_name"] == "pro"
+        assert record["policy_override"] == {"rate_limit": 7}
+
+    def test_retired_record_keeps_its_lookup_fields(
+        self, key_store: Dict[str, Any]
+    ) -> None:
+        """Rotation must not narrow the record the old key is read from."""
+
+        store = key_store["store"]
+        plain = "sk-rotate-fields-" + uuid.uuid4().hex[:8]
+        asyncio_run(store.create_key({"key_plain": plain}))
+
+        keys_before = asyncio_run(store.list_keys())
+        old_id = [k["key_id"] for k in keys_before if k.get("is_active")][0]
+
+        asyncio_run(store.rotate_key(old_id, grace_period=300))
+
+        retired = asyncio_run(store.get_key_by_plain(plain))
+        assert retired is not None
+        assert retired["key_hash"], "bcrypt check needs the old hash"
+        assert retired["key_prefix"]
+
+
+class TestVaultRotationWithIndex:
+    """
+    The same guarantees, on the reverse-index lookup path.
+    """
+
+    def test_index_survives_rotation(self, vault_store_with_index) -> None:
+        store = vault_store_with_index["store"]
+        fake_redis = store._redis
+        plain = "sk-vault-idx-" + uuid.uuid4().hex[:8]
+        asyncio_run(store.create_key({"key_plain": plain}))
+
+        keys_before = asyncio_run(store.list_keys())
+        old_id = [k["key_id"] for k in keys_before if k.get("is_active")][0]
+        from llm_router_api.core.auth.key_store._record_helpers import (
+            gen_sha256_index,
+        )
+
+        old_index = gen_sha256_index(plain)
+
+        new_plain = asyncio_run(store.rotate_key(old_id, grace_period=600))
+
+        # Both plaintexts still point somewhere, and at different keys.
+        assert fake_redis.get(store._index_key(old_index)) == old_id
+        retired = asyncio_run(store.get_key_by_plain(plain))
+        assert retired is not None
+        assert retired["is_active"] is False
+        assert retired["grace_until"] > time.time()
+        fresh = asyncio_run(store.get_key_by_plain(new_plain))
+        assert fresh is not None
+        assert fresh["key_id"].startswith(old_id + "-rotated-")
+        assert fresh["is_active"] is True
+
+    def test_index_lookup_keeps_the_rotation_fields(
+        self, vault_store_with_index
+    ) -> None:
+        """
+        The record handed back carries ``grace_until`` and ``rotated_to``.
+
+        The middleware decides "retired" versus "retired but in grace" from
+        exactly those two, so a projection that drops them turns a grace window
+        into a 401 ``key_inactive``.
+        """
+
+        store = vault_store_with_index["store"]
+        plain = "sk-vault-proj-" + uuid.uuid4().hex[:8]
+        asyncio_run(store.create_key({"key_plain": plain}))
+
+        keys_before = asyncio_run(store.list_keys())
+        old_id = [k["key_id"] for k in keys_before if k.get("is_active")][0]
+
+        asyncio_run(store.rotate_key(old_id, grace_period=600))
+
+        retired = asyncio_run(store.get_key_by_plain(plain))
+        assert "grace_until" in retired
+        assert "rotated_to" in retired
+        assert retired["rotated_to"]
+        assert retired["key_plain"] is None
 
 
 class TestDeleteKey:

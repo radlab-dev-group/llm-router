@@ -20,10 +20,18 @@
 # reports 10; contributors run the gate on whichever release they happen to have
 # installed, and recording 9 would hard-fail every pylint 3 run.  Lower it once
 # CI and the local checkers agree on a single number.
+#
+# MYPY_llm_router_api is banked down from 580 by the round that closed the cost
+# layer.  MYPY_llm_router_cli stays at 99 even though `llm-router config
+# validate` now reads the dispatch table, which puts `core/api_types/` in its
+# analysis graph: the two optional vendor SDKs are ignored in `mypy.ini` and
+# `core/api_types/auth/google.py` reads its extra behind `TYPE_CHECKING`, so
+# the package reports 99 whether the extras are installed (a checkout with
+# `requirements-aws.txt` / `requirements-google.txt`) or not (the CI lint job).
 BANDIT_llm_router_api=10
 BANDIT_llm_router_cli=17
 BANDIT_llm_router_lib=0
-MYPY_llm_router_api=580
+MYPY_llm_router_api=553
 MYPY_llm_router_cli=99
 MYPY_llm_router_lib=0
 PYLINT_llm_router_api=10

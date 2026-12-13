@@ -23,6 +23,8 @@ Usage::
     llm-router server reload       # restart it: stop the server, then start it again
     llm-router server list         # every instance with its status/PID/port
     llm-router server rm-instance NAME  # delete a stopped instance's state
+    llm-router usage show          # token usage & cost per key (reads Redis)
+    llm-router usage show --by-model --period 2026-11
     llm-router completion bash     # tab-completion script (eval into ~/.bashrc)
     llm-router completion zsh      # tab-completion script (source into ~/.zshrc)
     llm-router completion bash --install   # append the script to ~/.bashrc
@@ -57,6 +59,7 @@ from llm_router_cli.cli.commands.base import BaseCommand  # noqa: E402
 from llm_router_cli.cli.commands.completion import CompletionCommand  # noqa: E402
 from llm_router_cli.cli.commands.config import ConfigCommand  # noqa: E402
 from llm_router_cli.cli.commands.server import ServerCommand  # noqa: E402
+from llm_router_cli.cli.commands.usage import UsageCommand  # noqa: E402
 from llm_router_cli.cli.commands.util import UtilCommand  # noqa: E402
 
 #: All top‑level commands, in the order they appear in the help text.
@@ -66,6 +69,7 @@ COMMANDS: Tuple[Type[BaseCommand], ...] = (
     ConfigCommand,
     CompletionCommand,
     ServerCommand,
+    UsageCommand,
     UtilCommand,
 )
 

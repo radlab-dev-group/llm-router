@@ -31,6 +31,9 @@ from llm_router_api.core.auth.key_store._record_helpers import (
     apply_rate_limit_override,
     gen_key_prefix,
     gen_sha256_index,
+    rotation_grace_open,
+    rotation_new_record,
+    rotation_retired_record,
 )
 
 _logger = logging.getLogger(__name__)
@@ -136,6 +139,44 @@ class VaultKeyStore(KeyStoreInterface):
             mount_point=self._mount_point,
         )
 
+    @staticmethod
+    def _public_record(key_id: str, record: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The field set a lookup hands back for a key it resolved.
+
+        No plaintext and no key index — a caller that already proved it holds
+        the plaintext has no use for either.  The rotation fields are part of
+        it because the auth middleware decides "retired" versus "retired but
+        still in grace" from exactly those.
+
+        Parameters
+        ----------
+        key_id : str
+            Id of the key.
+        record : Dict[str, Any]
+            Record as stored in Vault.
+
+        Returns
+        -------
+        Dict[str, Any]
+            Projected record.
+        """
+
+        return {
+            "key_id": key_id,
+            "key_hash": record.get("key_hash"),
+            "key_plain": None,
+            "key_prefix": record.get("key_prefix", ""),
+            "policy_name": record.get("policy_name", "developer"),
+            "policy_override": record.get("policy_override"),
+            "is_active": record.get("is_active", True),
+            "created_at": record.get("created_at"),
+            "expires_at": record.get("expires_at"),
+            "rotate_at": record.get("rotate_at"),
+            "grace_until": record.get("grace_until"),
+            "rotated_to": record.get("rotated_to"),
+        }
+
     def _list_key_names(self) -> List[str]:
         """
         List key names stored under the base path.
@@ -239,13 +280,26 @@ class VaultKeyStore(KeyStoreInterface):
         if self._redis is not None:
             key_id = self._redis.get(self._index_key(gen_sha256_index(key_plain)))
             if key_id:
-                record = await self.get_key_by_id(key_id)
-                if record is not None:
+                key_id = str(key_id)
+                try:
+                    record = self._read_record(key_id)
+                except Exception:
+                    # Unreadable record is not a match — fail closed, like the
+                    # scan path below does per key.
+                    _logger.debug(
+                        "Vault read of %s during plaintext auth failed",
+                        key_id,
+                        exc_info=True,
+                    )
+                    return None
+                # Active, or retired with the rotation window still open: this
+                # lookup is the only place the middleware can learn that.
+                if record and rotation_grace_open(record):
                     stored_hash = record.get("key_hash")
                     if stored_hash and bcrypt.checkpw(
                         bcrypt_password(key_plain), stored_hash.encode()
                     ):
-                        return record
+                        return self._public_record(key_id, record)
                 return None
 
         # Legacy fallback: full scan (constant-time bcrypt per key)
@@ -271,16 +325,8 @@ class VaultKeyStore(KeyStoreInterface):
                 if stored_hash and bcrypt.checkpw(
                     bcrypt_password(key_plain), stored_hash.encode()
                 ):
-                    return {
-                        "key_id": key_name,
-                        "key_hash": stored_hash,
-                        "key_plain": None,  # plaintext not available from Vault
-                        "key_prefix": record.get("key_prefix", ""),
-                        "policy_name": record.get("policy_name", "developer"),
-                        "is_active": record.get("is_active", True),
-                        "created_at": record.get("created_at"),
-                        "expires_at": record.get("expires_at"),
-                    }
+                    if rotation_grace_open(record):
+                        return self._public_record(key_name, record)
             except Exception:
                 # Fail-closed: an unreadable record is not a match.  Logged so a
                 # Vault outage can be told apart from "this key does not exist".
@@ -352,16 +398,7 @@ class VaultKeyStore(KeyStoreInterface):
             return None
         if not record.get("is_active"):
             return None
-        return {
-            "key_id": key_id,
-            "key_hash": record.get("key_hash"),
-            "key_plain": None,
-            "key_prefix": record.get("key_prefix", ""),
-            "policy_name": record.get("policy_name", "developer"),
-            "is_active": record.get("is_active", True),
-            "created_at": record.get("created_at"),
-            "expires_at": record.get("expires_at"),
-        }
+        return self._public_record(key_id, record)
 
     async def create_key(self, record: dict) -> str:
         # The vault write goes directly to vault (backend), cache invalidated afterwards
@@ -398,37 +435,39 @@ class VaultKeyStore(KeyStoreInterface):
         return key_plain
 
     async def rotate_key(self, key_id: str, grace_period: int) -> str:
-        old = await self.get_key_by_id(key_id)
-        if old is None:
+        # Read the *stored* record, not the projected one: a rotation carries
+        # the policy override and the metadata forward to the new key, and the
+        # projection has neither.
+        try:
+            old = self._read_record(key_id)
+        except Exception as exc:
+            if not self._is_not_found(exc):
+                raise
+            old = {}
+        if not old:
             raise ValueError(f"Key {key_id} not found in Vault")
 
         new_plain = f"{old['key_prefix']}{uuid.uuid4().hex[:40]}"
         new_id = f"{key_id}-rotated-{int(time.time())}"
         now = time.time()
 
-        new_record = {
-            **old,
-            "key_id": new_id,
-            "key_plain": new_plain,
-            "key_prefix": gen_key_prefix(new_plain),
-            "created_at": now,
-            "is_active": True,
-            "grace_until": old.get("expires_at") or (now + grace_period),
-        }
+        new_record = rotation_new_record(
+            old,
+            new_id=new_id,
+            key_prefix=gen_key_prefix(new_plain),
+            now=now,
+            key_plain=new_plain,
+        )
         new_record.pop("key_hash", None)  # create_key re-hashes from key_plain
+        new_record.pop("key_index", None)  # create_key writes a new one
         # create_key stores the new O(1) index and writes the record
         await self.create_key(new_record)
-        # Retire the old key's index so the old plaintext stops resolving
-        old_index = old.get("key_index")
-        if self._redis is not None and old_index:
-            self._redis.delete(self._index_key(old_index))
-
-        # Ensure grace_until is persisted (create_key always writes grace_until:
-        # None, override it)
-        await self.update_grace_until(new_id, new_record["grace_until"])
-
-        # Invalidate old
-        self._write_record(key_id, {"is_active": False, "rotated_to": new_id})
+        # The old key keeps its index — that is what makes the grace window a
+        # window instead of an instant.
+        retired = rotation_retired_record(
+            old, new_id=new_id, now=now, grace_period=grace_period
+        )
+        self._write_record(key_id, retired)
         return new_plain
 
     async def disable_key(self, key_id: str) -> None:
@@ -526,6 +565,11 @@ class VaultKeyStore(KeyStoreInterface):
                         "is_active": record.get("is_active", True),
                         "created_at": record.get("created_at"),
                         "expires_at": record.get("expires_at"),
+                        # A listing is where an operator reads the rotation
+                        # state, so it has to carry it.
+                        "rotate_at": record.get("rotate_at"),
+                        "grace_until": record.get("grace_until"),
+                        "rotated_to": record.get("rotated_to"),
                     }
                 )
             return result

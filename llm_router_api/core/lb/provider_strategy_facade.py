@@ -35,6 +35,10 @@ from llm_router_api.core.lb.strategies.first_available_optim_nworkers import (
 )
 
 from llm_router_api.core.lb.strategies.balanced import LoadBalancedStrategy
+from llm_router_api.core.lb.strategies.cost_aware import (
+    CheapestStrategy,
+    CostWeightedStrategy,
+)
 from llm_router_api.core.lb.strategies.weighted import (
     WeightedStrategy,
     DynamicWeightedStrategy,
@@ -47,6 +51,8 @@ STRATEGIES = {
     BalanceStrategies.FIRST_AVAILABLE: FirstAvailableStrategy,
     BalanceStrategies.FIRST_AVAILABLE_OPTIM: FirstAvailableOptimStrategy,
     BalanceStrategies.FIRST_AVAILABLE_NWORKERS: FirstAvailableOptimNWorkersStrategy,
+    BalanceStrategies.CHEAPEST: CheapestStrategy,
+    BalanceStrategies.COST_WEIGHTED: CostWeightedStrategy,
 }
 
 

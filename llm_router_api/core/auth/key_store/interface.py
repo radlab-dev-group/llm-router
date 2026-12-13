@@ -119,6 +119,17 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
         -------
         str
             The new plaintext key (returned once to the caller).
+
+        Notes
+        -----
+        A rotation **overlaps** instead of cutting over.  The successor inherits
+        the policy, the ``policy_override``, the expiry and the metadata, and
+        starts with clean rotation state.  The old key is retired —
+        ``is_active=False``, ``rotate_at``, ``grace_until``, ``rotated_to`` —
+        and must stay **findable by its plaintext** until ``grace_until``: the
+        middleware reads ``grace_until`` off exactly the record a plaintext
+        lookup returns, so a store that drops the old key's lookup index here
+        has rotated with no overlap at all.
         """
 
     @abc.abstractmethod

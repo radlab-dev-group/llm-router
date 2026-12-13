@@ -1,6 +1,6 @@
 """
 Tests for AuthMiddleware — client-IP resolution (trusted proxies), failed-auth
-lockout, and the auth decision flow.
+lockout, the auth decision flow, and the rotation grace window.
 
 Conventions follow the other llm_router_api tests: ``LLM_ROUTER_MINIMUM``
 must be set before importing llm_router_api.
@@ -12,8 +12,13 @@ import os
 
 os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 
+import time
+
 from llm_router_api.core.auth.errors import auth_429_response
-from llm_router_api.core.auth.middleware import AuthMiddleware
+from llm_router_api.core.auth.middleware import (
+    ROTATION_GRACE_LOG_COOLDOWN,
+    AuthMiddleware,
+)
 from llm_router_api.core.auth.policies.engine import PermissionEngine
 from llm_router_api.core.auth.rate_limiter import RedisRateLimiter
 from llm_router_api.tests.test_rate_limiter import FakeRedis
@@ -333,3 +338,146 @@ class Test429Response:
 
     def test_retry_after_is_int(self) -> None:
         assert isinstance(auth_429_response("17")["error"]["retry_after"], int)
+
+
+class _RecordingLogger:
+    """
+    Stand-in for the middleware logger, keeping only the warning lines.  The
+    rest of the levels the flow logs at are swallowed.
+    """
+
+    def __init__(self) -> None:
+        self.warnings: list[str] = []
+
+    def warning(self, message: str, *args) -> None:
+        self.warnings.append(message % args if args else message)
+
+    def debug(self, *args, **kwargs) -> None:
+        pass
+
+    def info(self, *args, **kwargs) -> None:
+        pass
+
+
+def _retired_record(**overrides) -> dict:
+    """A key that has been rotated away from, with an open grace window."""
+    record = _active_record(
+        is_active=False,
+        rotate_at=1000.0,
+        grace_until=time.time() + 3600,
+        rotated_to="key-new",
+    )
+    record.update(overrides)
+    return record
+
+
+def _retired_request() -> FakeRequest:
+    """A request on an endpoint the default (developer) policy allows."""
+    return FakeRequest(
+        path="/api/chat/completions", method="POST", headers=_bearer()
+    )
+
+
+def _auth_result(middleware: AuthMiddleware, request: FakeRequest):
+    """
+    Run the flow inside a request context and return the decision.
+
+    The allowed path writes ``flask.g`` (the key id, the budget), so a call
+    outside any context raises rather than deciding.
+    """
+
+    from flask import Flask
+
+    app = Flask(__name__)
+    with app.test_request_context(request.path, method=request.method):
+        return middleware.get_auth_result(request)
+
+
+class TestRotationGrace:
+    """
+    A rotated key keeps working until its window closes — and says so.
+    """
+
+    def test_retired_key_in_grace_is_allowed(self) -> None:
+        mw = _middleware(_retired_record())
+        result = _auth_result(mw, _retired_request())
+        assert result.allowed is True
+        assert result.reason == "authenticated"
+
+    def test_retired_key_past_grace_is_key_rotated(self) -> None:
+        """The window closing is what retires the old plaintext."""
+        mw = _middleware(_retired_record(grace_until=time.time() - 1))
+        result = mw.get_auth_result(_retired_request())
+        assert result.allowed is False
+        assert result.status_code == 401
+        assert result.reason == "key_rotated"
+
+    def test_retired_key_without_successor_is_key_inactive(self) -> None:
+        """Not every inactive key was rotated; only say "rotated" when true."""
+        record = _active_record(is_active=False, grace_until=None)
+        mw = _middleware(record)
+        result = mw.get_auth_result(FakeRequest(headers=_bearer()))
+        assert result.allowed is False
+        assert result.reason == "key_inactive"
+
+    def test_grace_warns_that_the_old_key_is_still_used(self) -> None:
+        logger = _RecordingLogger()
+        mw = _middleware(_retired_record())
+        mw._logger = logger
+        _auth_result(mw, _retired_request())
+        assert len(logger.warnings) == 1
+        assert "key-test" in logger.warnings[0]
+        assert "key-new" in logger.warnings[0]
+
+    def test_grace_warning_is_once_per_cooldown(self) -> None:
+        """A client that never adopts the new key must not log every request."""
+        logger = _RecordingLogger()
+        mw = _middleware(_retired_record())
+        mw._logger = logger
+        request = _retired_request()
+        for _ in range(5):
+            _auth_result(mw, request)
+        assert len(logger.warnings) == 1
+
+    def test_grace_warns_again_once_the_cooldown_has_passed(self) -> None:
+        logger = _RecordingLogger()
+        mw = _middleware(_retired_record())
+        mw._logger = logger
+        request = _retired_request()
+        _auth_result(mw, request)
+        # Backdate the book past the cooldown, as an hour of traffic would.
+        mw._rotation_warned["key-test"] -= ROTATION_GRACE_LOG_COOLDOWN + 1
+        _auth_result(mw, request)
+        assert len(logger.warnings) == 2
+
+    def test_each_key_has_its_own_warning(self) -> None:
+        logger = _RecordingLogger()
+        mw = _middleware(_retired_record())
+        mw._logger = logger
+        _auth_result(mw, _retired_request())
+        mw._rotation_warned = {}  # a different key, a fresh process book
+        result = _auth_result(mw, _retired_request())
+        assert result.allowed is True
+        assert len(logger.warnings) == 2
+
+    def test_grace_is_stashed_on_flask_g(self) -> None:
+        """A usage report can tell "this ran on a key being rotated"."""
+        from flask import Flask, g
+
+        mw = _middleware(_retired_record())
+        app = Flask(__name__)
+        with app.test_request_context("/api/chat/completions"):
+            result = mw.get_auth_result(_retired_request())
+            assert result.allowed is True
+            assert g.api_key_rotation_grace == "key-test"
+            assert g.api_key_rotated_to == "key-new"
+
+    def test_grace_still_runs_the_policy_check(self) -> None:
+        """A key in grace is not a key above the policy."""
+        record = _retired_record(policy_name="chat")
+        mw = _middleware(record)
+        result = mw.get_auth_result(
+            FakeRequest(path="/v1/embeddings", method="POST", headers=_bearer())
+        )
+        assert result.allowed is False
+        assert result.reason == "endpoint_denied_by_policy"

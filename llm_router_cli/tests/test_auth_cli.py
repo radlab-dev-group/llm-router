@@ -11,6 +11,8 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import time
 from pathlib import Path
 
 from llm_router_cli.cli.commands.auth import AuthCommand
@@ -144,6 +146,62 @@ def test_rotate(auth_home, capsys):
 
 def test_rotate_missing_key_fails(auth_home, capsys):
     assert AuthCommand.run(["key", "rotate", "no-such-key"]) == 1
+
+
+def test_rotate_says_until_the_old_key_works(auth_home, capsys):
+    """The overlap is the point of a rotation — print when it ends."""
+
+    AuthCommand.run(["key", "generate"])
+    kid = _active_key_id(auth_home)
+    capsys.readouterr()
+
+    started = time.time()
+    assert AuthCommand.run(["key", "rotate", kid, "--grace", "600"]) == 0
+    out = capsys.readouterr().out
+    assert "keeps working until" in out
+    printed = re.search(r"\((\d+)\)", out)
+    assert printed, f"grace deadline must be printed, got: {out!r}"
+    # The deadline is ``--grace`` seconds from the moment of the rotation, and
+    # is printed rounded to the second — so within a second of it either way.
+    assert abs(int(printed.group(1)) - (started + 600)) <= 1
+
+
+def test_key_list_shows_the_rotation_state(auth_home, capsys):
+    """``key list`` is where an operator sees which keys overlap."""
+
+    AuthCommand.run(["key", "generate"])
+    kid = _active_key_id(auth_home)
+    capsys.readouterr()
+
+    AuthCommand.run(["key", "rotate", kid, "--grace", "600"])
+    capsys.readouterr()
+
+    assert AuthCommand.run(["key", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "ROTATION" in out
+    assert "grace" in out, f"the retired key must show its window: {out!r}"
+
+    assert AuthCommand.run(["key", "list", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    retired = [r for r in data if r["key_id"] == kid][0]
+    assert retired["rotated_to"].startswith(kid + "-rotated-")
+    assert retired["grace_until"] > time.time()
+
+
+def test_key_list_marks_a_key_disabled_by_hand(auth_home, capsys):
+    """Disabled without a successor is not "rotated"."""
+
+    AuthCommand.run(["key", "generate"])
+    kid = _active_key_id(auth_home)
+    capsys.readouterr()
+
+    AuthCommand.run(["key", "disable", kid])
+    capsys.readouterr()
+
+    assert AuthCommand.run(["key", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "disabled" in out
+    assert "grace" not in out
 
 
 def test_disable_enable(auth_home, capsys):
