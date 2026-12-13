@@ -263,11 +263,10 @@ export LLM_ROUTER_ROUTING_SEMANTIC_AGENTIC_CODEX_REDIS_SOCKET_TIMEOUT=${LLM_ROUT
 # Activated by adding codex_mcp_compat to LLM_ROUTER_UTILS_PLUGINS_PIPELINE (after the routing plugins).
 # The plugin flattens the MCP namespace tool groups a Codex CLI session with MCP servers carries
 # into flat function tools on the way out, and the responses endpoint restores the function_call
-# identities on the way back. Listing the plugin turns the layer on; the switch below is the off
-# switch. Full list: llm_router_api/docs/ENV_DEFINITIONS.md (section: Codex MCP compatibility
+# identities on the way back. Listing the plugin turns the layer on; LLM_ROUTER_CODEX_MCP_ENABLED
+# (default true) is the off switch — export it as false to turn the layer back off without leaving
+# the pipeline. Full list: llm_router_api/docs/ENV_DEFINITIONS.md (section: Codex MCP compatibility
 # variables).
-# Off switch — false leaves the plugin loaded but dormant (default true)
-export LLM_ROUTER_CODEX_MCP_ENABLED=${LLM_ROUTER_CODEX_MCP_ENABLED:-"true"}
 # Join between namespace and tool name when flattening (default __)
 export LLM_ROUTER_CODEX_MCP_SEPARATOR=${LLM_ROUTER_CODEX_MCP_SEPARATOR:-"__"}
 
