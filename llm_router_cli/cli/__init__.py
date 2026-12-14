@@ -25,6 +25,9 @@ Usage::
     llm-router server rm-instance NAME  # delete a stopped instance's state
     llm-router usage show          # token usage & cost per key (reads Redis)
     llm-router usage show --by-model --period 2026-11
+    llm-router usage show --by-key             # every key, per-model rows
+    llm-router usage clear                     # delete the ledger's buckets
+    llm-router usage clear --all-periods -y    # every month, no prompt
     llm-router completion bash     # tab-completion script (eval into ~/.bashrc)
     llm-router completion zsh      # tab-completion script (source into ~/.zshrc)
     llm-router completion bash --install   # append the script to ~/.bashrc

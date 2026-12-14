@@ -1,5 +1,5 @@
 """
-Tests for the ``llm-router usage show`` CLI command.
+Tests for the ``llm-router usage`` CLI command — ``show`` and ``clear``.
 
 The command reads the ledger **straight from Redis**, so the tests inject a
 ledger (a fake for the rendering, the real in‑memory one for the arithmetic)
@@ -38,6 +38,8 @@ class FakeLedger:
         self._snapshot = snapshot
         self._broken = broken
         self.calls: List[Dict[str, Any]] = []
+        self.key_calls: List[Dict[str, Any]] = []
+        self.clear_calls: List[Dict[str, Any]] = []
 
     def snapshot(
         self,
@@ -75,6 +77,74 @@ class FakeLedger:
                     "cost_usd": 0.25,
                 },
             ],
+        }
+
+    def keys_snapshot(
+        self,
+        key_id: Optional[str] = None,
+        period: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        self.key_calls.append({"key_id": key_id, "period": period})
+        if self._broken:
+            raise ConnectionError("Connection refused")
+        return {
+            "period": period or "2026-12",
+            "backend": "redis",
+            "keys": [
+                {
+                    "key_id": "key-abc",
+                    "requests": 3,
+                    "input_tokens": 400,
+                    "output_tokens": 70,
+                    "total_tokens": 470,
+                    "cost_usd": 8.5,
+                    "by_model": [
+                        {
+                            "model": "claude-4-opus",
+                            "requests": 1,
+                            "total_tokens": 350,
+                            "cost_usd": 8.25,
+                        },
+                        {
+                            "model": "google_gemma-3",
+                            "requests": 2,
+                            "total_tokens": 120,
+                            "cost_usd": 0.25,
+                        },
+                    ],
+                },
+                {
+                    "key_id": "key-xyz",
+                    "requests": 1,
+                    "input_tokens": 7,
+                    "output_tokens": 3,
+                    "total_tokens": 10,
+                    "cost_usd": 0.0,
+                    "by_model": [],
+                },
+            ],
+        }
+
+    def clear(
+        self,
+        period: Optional[str] = None,
+        all_periods: bool = False,
+    ) -> Dict[str, Any]:
+        self.clear_calls.append({"period": period, "all_periods": all_periods})
+        if self._broken:
+            raise ConnectionError("Connection refused")
+        return {
+            "period": "*" if all_periods else (period or "2026-12"),
+            "all_periods": all_periods,
+            "backend": "redis",
+            "buckets": 5,
+            "keys": 2,
+            "models": 2,
+            "key_models": 1,
+            "reservations": 0,
+            "tokens": 470,
+            "reserved_tokens": 0,
+            "cost_usd": 8.5,
         }
 
 
@@ -578,3 +648,305 @@ def _flag_argv(overrides: Dict[str, Any]) -> List[str]:
         argv.append("--" + name.replace("_", "-"))
         argv.append(str(value))
     return argv
+
+
+# ---- show --by-key ----------------------------------------------------------
+
+
+def test_help_lists_by_key(capsys):
+    assert UsageCommand.run(["show", "--help"]) == 0
+    assert "--by-key" in capsys.readouterr().out
+
+
+def test_by_key_is_absent_by_default(capsys, ledger):
+    UsageCommand.run(["show"])
+    assert "Keys:" not in capsys.readouterr().out
+
+
+def test_by_key_lists_every_key_with_its_models(capsys, ledger):
+    assert UsageCommand.run(["show", "--by-key", "--period", PERIOD]) == 0
+    out = capsys.readouterr().out
+    assert "Keys: 2" in out
+    assert "key-abc" in out
+    assert "key-xyz" in out
+    assert "Per model:" in out
+    assert "claude-4-opus" in out
+    assert "google_gemma-3" in out
+    assert ledger.key_calls == [{"key_id": None, "period": PERIOD}]
+
+
+def test_by_key_with_a_key_id_reads_only_that_key(capsys, ledger):
+    UsageCommand.run(["show", "--by-key", "--key-id", "key-abc"])
+    assert ledger.key_calls == [{"key_id": "key-abc", "period": None}]
+
+
+def test_by_key_json_includes_the_keys(capsys, ledger):
+    UsageCommand.run(["show", "--by-key", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert [row["key_id"] for row in payload["keys"]] == ["key-abc", "key-xyz"]
+    assert payload["keys"][0]["by_model"][0]["model"] == "claude-4-opus"
+
+
+def test_by_key_through_the_server(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    body = _report()
+    body["keys"] = [
+        {
+            "key_id": "key-abc",
+            "requests": 3,
+            "input_tokens": 400,
+            "output_tokens": 70,
+            "total_tokens": 470,
+            "cost_usd": 8.5,
+            "by_model": [],
+        }
+    ]
+    _serve(
+        monkeypatch,
+        response=_FakeResponse(payload={"status": True, "body": body}),
+        capture=capture,
+    )
+    assert UsageCommand.run(["show", "--url", "x", "--by-key"]) == 0
+    assert capture["params"]["by_key"] == "true"
+    out = capsys.readouterr().out
+    assert "Keys: 1" in out
+    assert "key-abc" in out
+
+
+def test_by_key_json_through_the_server_keeps_the_body(capsys, monkeypatch):
+    body = _report()
+    body["keys"] = [{"key_id": "k1", "by_model": []}]
+    _serve(
+        monkeypatch, response=_FakeResponse(payload={"status": True, "body": body})
+    )
+    UsageCommand.run(["show", "--url", "x", "--by-key", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["keys"] == [{"key_id": "k1", "by_model": []}]
+
+
+# ---- clear: registration ----------------------------------------------------
+
+
+def test_help_lists_clear(capsys):
+    assert UsageCommand.run([]) == 0
+    assert "clear" in capsys.readouterr().out
+
+
+def test_clear_help(capsys):
+    assert UsageCommand.run(["clear", "--help"]) == 0
+    out = capsys.readouterr().out
+    for flag in (
+        "--period",
+        "--all-periods",
+        "--yes",
+        "--json",
+        "--url",
+        "--api-key",
+        "--redis-host",
+    ):
+        assert flag in out
+
+
+def test_clear_is_registered_at_the_top_level(capsys):
+    from llm_router_cli.cli import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["usage", "clear", "--period", "2026-11"])
+    assert args.usage_command == "clear"
+    assert args.period == "2026-11"
+    assert args.all_periods is False
+    assert args.yes is False
+
+
+# ---- clear: behaviour -------------------------------------------------------
+
+
+def test_clear_reports_what_was_deleted(capsys, ledger):
+    assert UsageCommand.run(["clear", "--period", PERIOD, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "Cleared the usage ledger" in out
+    assert f"period {PERIOD}" in out
+    assert "backend redis" in out
+    assert "tokens freed" in out
+    assert "470" in out
+    assert "$8.5000" in out
+    assert ledger.clear_calls == [{"period": PERIOD, "all_periods": False}]
+
+
+def test_clear_json_is_machine_readable(capsys, ledger):
+    assert UsageCommand.run(["clear", "--yes", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["buckets"] == 5
+    assert payload["tokens"] == 470
+
+
+def test_clear_all_periods(capsys, ledger):
+    assert UsageCommand.run(["clear", "--all-periods", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "every period" in out
+    assert ledger.clear_calls == [{"period": None, "all_periods": True}]
+
+
+def test_period_and_all_periods_are_exclusive(capsys, ledger):
+    assert (
+        UsageCommand.run(["clear", "--period", "2026-11", "--all-periods", "--yes"])
+        == 1
+    )
+    assert "mutually exclusive" in capsys.readouterr().err
+    assert ledger.clear_calls == []
+
+
+def test_an_empty_ledger_says_there_was_nothing(capsys, monkeypatch):
+    empty = FakeLedger()
+    empty.clear = lambda period=None, all_periods=False: {
+        "period": "*" if all_periods else (period or PERIOD),
+        "all_periods": all_periods,
+        "backend": "redis",
+        "buckets": 0,
+        "keys": 0,
+        "models": 0,
+        "key_models": 0,
+        "reservations": 0,
+        "tokens": 0,
+        "reserved_tokens": 0,
+        "cost_usd": 0.0,
+    }
+    _inject(monkeypatch, empty)
+    assert UsageCommand.run(["clear", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "nothing to clear" in out
+
+
+def test_a_refused_ledger_fails_the_clear(capsys, monkeypatch):
+    _inject(monkeypatch, FakeLedger(broken=True))
+    assert UsageCommand.run(["clear", "--yes"]) == 1
+    assert "Cannot clear the usage ledger" in capsys.readouterr().err
+
+
+def test_missing_redis_host_fails_the_clear(capsys, clear_redis_env):
+    assert UsageCommand.run(["clear", "--yes"]) == 1
+    assert "No Redis host" in capsys.readouterr().err
+
+
+# ---- clear: the confirmation ------------------------------------------------
+
+
+def _confirm(monkeypatch, answer: str, tty: bool = True) -> None:
+    """Make the prompt ask *answer* on a *tty* (or not)."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+
+
+def test_clear_asks_and_a_yes_clears(capsys, ledger, monkeypatch):
+    _confirm(monkeypatch, "yes")
+    assert UsageCommand.run(["clear", "--period", PERIOD]) == 0
+    assert "Cleared the usage ledger" in capsys.readouterr().out
+    assert ledger.clear_calls == [{"period": PERIOD, "all_periods": False}]
+
+
+def test_clear_accepts_a_bare_y(capsys, ledger, monkeypatch):
+    _confirm(monkeypatch, "y")
+    assert UsageCommand.run(["clear", "--period", PERIOD]) == 0
+    assert ledger.clear_calls != []
+
+
+def test_clear_a_no_aborts(capsys, ledger, monkeypatch):
+    _confirm(monkeypatch, "no")
+    assert UsageCommand.run(["clear", "--period", PERIOD]) == 0
+    out = capsys.readouterr().out
+    assert "Aborted" in out
+    assert ledger.clear_calls == []
+
+
+def test_clear_on_a_pipe_without_yes_is_a_failure(capsys, ledger, monkeypatch):
+    """A destructive command is not cleared by an empty stdin."""
+    _confirm(monkeypatch, "yes", tty=False)
+    assert UsageCommand.run(["clear", "--period", PERIOD]) == 1
+    assert "--yes" in capsys.readouterr().err
+    assert ledger.clear_calls == []
+
+
+# ---- clear: through a running server ----------------------------------------
+
+
+def _serve_delete(
+    monkeypatch: Any,
+    response: Any = None,
+    error: Optional[Exception] = None,
+    capture: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Replace ``requests.delete`` with a call that records what it was asked."""
+
+    def fake_delete(url: str, **kwargs: Any) -> Any:
+        if capture is not None:
+            capture.update({"url": url, **kwargs})
+        if error is not None:
+            raise error
+        return response
+
+    monkeypatch.setattr("requests.delete", fake_delete)
+
+
+def test_the_url_clear_is_a_delete_request(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    summary = {
+        "period": "*",
+        "all_periods": False,
+        "backend": "memory",
+        "buckets": 0,
+        "keys": 0,
+        "models": 0,
+        "key_models": 0,
+        "reservations": 0,
+        "tokens": 0,
+        "reserved_tokens": 0,
+        "cost_usd": 0.0,
+    }
+    _serve_delete(
+        monkeypatch,
+        response=_FakeResponse(payload={"status": True, "body": summary}),
+        capture=capture,
+    )
+    assert UsageCommand.run(["clear", "--url", "localhost:8080", "--yes"]) == 0
+    assert capture["url"] == "http://localhost:8080/api/usage"
+    assert capture["timeout"] == 10
+    assert capture["params"] == {}
+    out = capsys.readouterr().out
+    assert "nothing to clear" in out
+
+
+def test_the_url_clear_carries_the_scope(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve_delete(
+        monkeypatch,
+        response=_FakeResponse(payload={"status": True, "body": {"buckets": 1}}),
+        capture=capture,
+    )
+    UsageCommand.run(["clear", "--url", "x", "--period", "2026-11", "--yes"])
+    assert capture["params"] == {"period": "2026-11"}
+
+    UsageCommand.run(["clear", "--url", "x", "--all-periods", "--yes"])
+    assert capture["params"] == {"all_periods": "true"}
+
+
+def test_the_url_clear_sends_the_bearer(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve_delete(
+        monkeypatch,
+        response=_FakeResponse(payload={"status": True, "body": {"buckets": 0}}),
+        capture=capture,
+    )
+    UsageCommand.run(["clear", "--url", "x", "--api-key", "sk-1", "--yes"])
+    assert capture["headers"] == {"Authorization": "Bearer sk-1"}
+
+
+def test_a_refused_server_clear_fails_with_its_url(capsys, monkeypatch):
+    _serve_delete(monkeypatch, error=ConnectionError("refused"))
+    assert UsageCommand.run(["clear", "--url", "localhost:9999", "--yes"]) == 1
+    assert "http://localhost:9999/api/usage" in capsys.readouterr().err
+
+
+def test_an_error_status_fails_the_clear(capsys, monkeypatch):
+    _serve_delete(monkeypatch, response=_FakeResponse(status_code=403, text="nope"))
+    assert UsageCommand.run(["clear", "--url", "x", "--yes"]) == 1
+    assert "HTTP 403" in capsys.readouterr().err
