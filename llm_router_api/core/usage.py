@@ -37,6 +37,13 @@ requests would drift.  Every bucket carries the cost of each direction beside
 the total — what the input tokens cost and what the output tokens cost —
 because a provider's ``pricing`` block is priced per direction and a total
 alone cannot be checked against it.
+
+Every bucket also carries ``cached_tokens``: the part of the input the
+provider served from its prefix cache.  It is a **subset** of the input
+tokens, not an addition to them — the total stays ``input + output`` — so
+a report can show the cache doing its work without a second family of
+counters.  A bucket written before the field existed simply does not carry
+it and reads ``0``.
 """
 
 from __future__ import annotations
@@ -63,6 +70,11 @@ MICRO_UNITS = 1_000_000
 FIELD_REQUESTS = "requests"
 FIELD_INPUT = "input_tokens"
 FIELD_OUTPUT = "output_tokens"
+#: The part of :data:`FIELD_INPUT` the provider served from its prefix cache
+#: — a **subset** of the input tokens, not an addition to them, so the total
+#: stays ``input + output`` and the budget gate keeps reading the same number.
+#: A bucket written before the field existed does not carry it and reads ``0``.
+FIELD_CACHED = "cached_tokens"
 FIELD_COST = "cost_micro"
 #: The cost of each direction on its own, beside the total: a total alone
 #: cannot be checked against a price set per direction.  A bucket written
@@ -561,6 +573,7 @@ class TokenUsageLedger:
         cost_usd: float = 0.0,
         input_cost_usd: float = 0.0,
         output_cost_usd: float = 0.0,
+        cached_tokens: int = 0,
         provider_id: str = "",
         period: Optional[str] = None,
     ) -> None:
@@ -588,6 +601,10 @@ class TokenUsageLedger:
             price.  Both stay ``0.0`` when a caller knows only the total —
             the split then reads as zero, like a bucket written before the
             split existed.
+        cached_tokens : int
+            The part of the prompt served from the provider's prefix cache —
+            a subset of *prompt_tokens*, counted beside it rather than added
+            to it.
         provider_id : str
             Id of the provider that answered, as the config names it; the
             model's roll‑up for it is written beside the others.  Empty
@@ -607,6 +624,7 @@ class TokenUsageLedger:
             FIELD_REQUESTS: 1,
             FIELD_INPUT: prompt_tokens,
             FIELD_OUTPUT: completion_tokens,
+            FIELD_CACHED: max(0, int(cached_tokens or 0)),
             FIELD_COST: int(round(max(0.0, cost_usd) * MICRO_UNITS)),
             FIELD_INPUT_COST: int(round(max(0.0, input_cost_usd) * MICRO_UNITS)),
             FIELD_OUTPUT_COST: int(round(max(0.0, output_cost_usd) * MICRO_UNITS)),
@@ -783,8 +801,9 @@ class TokenUsageLedger:
         -------
         Dict[str, Any]
             ``{"period", "key_id", "requests", "input_tokens",
-            "output_tokens", "total_tokens", "input_cost_usd",
-            "output_cost_usd", "cost_usd", "backend"}``, plus ``"by_model"``
+            "cached_tokens", "output_tokens", "total_tokens",
+            "input_cost_usd", "output_cost_usd", "cost_usd", "backend"}``,
+            plus ``"by_model"``
             when *with_models* — each row carrying ``"by_provider"`` when
             *with_providers*.
         """
@@ -795,6 +814,7 @@ class TokenUsageLedger:
             FIELD_REQUESTS: 0,
             FIELD_INPUT: 0,
             FIELD_OUTPUT: 0,
+            FIELD_CACHED: 0,
             FIELD_COST: 0,
             FIELD_INPUT_COST: 0,
             FIELD_OUTPUT_COST: 0,
@@ -809,6 +829,7 @@ class TokenUsageLedger:
             "key_id": key_id or "*",
             "requests": totals[FIELD_REQUESTS],
             "input_tokens": totals[FIELD_INPUT],
+            "cached_tokens": totals[FIELD_CACHED],
             "output_tokens": totals[FIELD_OUTPUT],
             "total_tokens": totals[FIELD_INPUT] + totals[FIELD_OUTPUT],
             "input_cost_usd": round(totals[FIELD_INPUT_COST] / MICRO_UNITS, 6),
@@ -845,6 +866,7 @@ class TokenUsageLedger:
                     "model": model_name,
                     "requests": int(data.get(FIELD_REQUESTS) or 0),
                     "input_tokens": prompt,
+                    "cached_tokens": int(data.get(FIELD_CACHED) or 0),
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
@@ -906,6 +928,7 @@ class TokenUsageLedger:
                     "key_id": found,
                     "requests": int(data.get(FIELD_REQUESTS) or 0),
                     "input_tokens": prompt,
+                    "cached_tokens": int(data.get(FIELD_CACHED) or 0),
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
@@ -951,6 +974,7 @@ class TokenUsageLedger:
                     "model": str(data.get(FIELD_MODEL_NAME) or slug),
                     "requests": int(data.get(FIELD_REQUESTS) or 0),
                     "input_tokens": prompt,
+                    "cached_tokens": int(data.get(FIELD_CACHED) or 0),
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
@@ -998,6 +1022,7 @@ class TokenUsageLedger:
                     "provider_id": str(data.get(FIELD_PROVIDER_ID) or provider_slug),
                     "requests": int(data.get(FIELD_REQUESTS) or 0),
                     "input_tokens": prompt,
+                    "cached_tokens": int(data.get(FIELD_CACHED) or 0),
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
@@ -1464,7 +1489,12 @@ class UsageReporter:
         """
         return self._key_id or current_key_id()
 
-    def record(self, prompt_tokens: int, completion_tokens: int) -> None:
+    def record(
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cached_tokens: int = 0,
+    ) -> None:
         """
         Record one response.
 
@@ -1474,9 +1504,16 @@ class UsageReporter:
             Prompt tokens reported by the provider.
         completion_tokens : int
             Completion tokens reported by the provider.
+        cached_tokens : int
+            The part of the prompt served from the provider's prefix cache —
+            a subset of *prompt_tokens*, clamped to it.  It is priced at the
+            ``cache`` price when the provider's block carries one and at the
+            input price when it does not, and it is counted on its own beside
+            the two directions in Prometheus.
         """
         prompt_tokens = int(prompt_tokens or 0)
         completion_tokens = int(completion_tokens or 0)
+        cached_tokens = max(0, min(int(cached_tokens or 0), prompt_tokens))
         if not prompt_tokens and not completion_tokens:
             # Nothing to count — but the hold still has to go back, or an
             # empty answer would tie up the budget until the bucket expires.
@@ -1493,7 +1530,7 @@ class UsageReporter:
         input_cost = 0.0
         output_cost = 0.0
         if pricing is not None and pricing.is_known():
-            input_cost = pricing.cost_usd(prompt_tokens, 0)
+            input_cost = pricing.cost_usd(prompt_tokens, 0, cached_tokens)
             output_cost = pricing.cost_usd(0, completion_tokens)
         cost_usd = input_cost + output_cost
 
@@ -1505,6 +1542,17 @@ class UsageReporter:
                     model_name=model_name,
                     direction="input",
                     count=prompt_tokens,
+                    provider_type=provider_type,
+                )
+            if cached_tokens:
+                # A subset of the input direction, not a third share of it:
+                # summing the directions still double‑counts the cached part,
+                # the same way input + output is the total, not a third.
+                _safe_record(
+                    metrics.record_tokens,
+                    model_name=model_name,
+                    direction="cached",
+                    count=cached_tokens,
                     provider_type=provider_type,
                 )
             if completion_tokens:
@@ -1534,6 +1582,7 @@ class UsageReporter:
             cost_usd=cost_usd,
             input_cost_usd=input_cost,
             output_cost_usd=output_cost,
+            cached_tokens=cached_tokens,
             provider_id=provider_id,
         )
         self.recorded = True

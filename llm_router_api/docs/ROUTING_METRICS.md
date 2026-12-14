@@ -160,13 +160,19 @@ llm_router_retry_exhausted_total{model_name="gpt-oss:120b", last_error_code="503
 
 Input/output token usage per model and provider, parsed from the LLM provider's response `usage` field.
 
-**Labels:** `model_name`, `direction` (`input` / `output`), `provider_type`
+**Labels:** `model_name`, `direction` (`input` / `output` / `cached`), `provider_type`
+
+`direction="cached"` is the part of the input the provider served from its
+prefix cache — a **subset** of `direction="input"`, not a third share of it:
+summing the directions counts the cached part twice by design, and the series
+is only emitted when the provider reports a cache at all.
 
 **Example output:**
 
 ```
 llm_router_tokens_total{model_name="google/gemma-3-12b-it", direction="input", provider_type="vllm"} 150000
 llm_router_tokens_total{model_name="google/gemma-3-12b-it", direction="output", provider_type="vllm"} 45000
+llm_router_tokens_total{model_name="qwen/Qwen4-35B-A3B-Uncensored", direction="cached", provider_type="llama.cpp"} 92000
 ```
 
 **Use case:** Throughput analysis — how many tokens the router moves, per model and
@@ -187,7 +193,10 @@ the price, so a query no longer has to hard‑code it.
 **Labels:** `model_name`, `direction` (`input` / `output`), `provider_type`, `provider_id`
 
 `provider_id` is the label that makes a failover leg billable to the provider that
-actually answered.
+actually answered.  The cost directions stay `input` / `output`: what the cached
+part of the input cost is folded into `direction="input"`, at the `cache` price
+when the provider's `pricing` block carries one and at the `input` price when it
+does not.
 
 **Only priced providers are counted.** A provider without a `pricing` block (and
 whose model has none to inherit) emits tokens but no cost — which is the correct
