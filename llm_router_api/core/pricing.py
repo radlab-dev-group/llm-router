@@ -294,6 +294,41 @@ class ProviderPricing:
             total += completion_tokens * self.output_per_mtok / TOKENS_PER_UNIT
         return total
 
+    def cached_cost_usd(self, cached_tokens: int) -> float:
+        """
+        Estimate what the cached part of a prompt costs, on its own.
+
+        The money half of the split: :meth:`cost_usd` prices the prompt as
+        one number, this prices the part the cache served, at the same rate
+        ``cost_usd`` would charge it — the ``cache`` price when the block
+        carries one, the input price when it does not.  It is a **subset**
+        of the input cost, the same way *cached_tokens* is a subset of the
+        prompt: ``(prompt - cached)`` at the input price plus this is what
+        ``cost_usd`` charges for the prompt, to the cent.
+
+        Parameters
+        ----------
+        cached_tokens : int
+            The part of the prompt served from the provider's prefix cache,
+            already clamped to the prompt — a negative or empty count is
+            ignored here as well.
+
+        Returns
+        -------
+        float
+            Estimated cost in :attr:`DEFAULT_CURRENCY`.  ``0.0`` when the
+            block carries no input price — then ``cost_usd`` charges nothing
+            for the prompt either — or when nothing was cached.
+        """
+        if self.input_per_mtok is None:
+            return 0.0
+        price = (
+            self.cache_per_mtok
+            if self.cache_per_mtok is not None
+            else self.input_per_mtok
+        )
+        return max(0, int(cached_tokens or 0)) * price / TOKENS_PER_UNIT
+
     def as_dict(self) -> Dict[str, Any]:
         """
         Return the pricing as a plain, JSON‑serialisable dictionary.

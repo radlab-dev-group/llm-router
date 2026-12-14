@@ -257,6 +257,39 @@ class TestCachePricing:
         pricing = ProviderPricing(cache_per_mtok=0.5)
         assert pricing.cost_usd(TOKENS_PER_UNIT, 0, 100) == 0.0
 
+    def test_the_cached_part_costs_its_own_amount(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        # 300k cached @0.5/M, priced on its own: 0.15
+        assert round(pricing.cached_cost_usd(300_000), 10) == 0.15
+
+    def test_without_a_cache_price_the_input_price_is_the_fallback(self):
+        pricing = ProviderPricing(input_per_mtok=2.0)
+        # No ``cache`` in the block: the cost only ever splits the input
+        # cost, it does not raise it — the fallback is the input price.
+        assert round(pricing.cached_cost_usd(300_000), 10) == 0.6
+
+    def test_the_two_parts_add_up_to_the_whole_prompt(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        # The split decomposes cost_usd to the cent: the uncached part at
+        # the input price plus the cached part is what it charges.
+        whole = pricing.cost_usd(TOKENS_PER_UNIT, 0, 300_000)
+        uncached = (TOKENS_PER_UNIT - 300_000) * 2.0 / TOKENS_PER_UNIT
+        assert round(whole, 10) == round(
+            uncached + pricing.cached_cost_usd(300_000), 10
+        )
+
+    def test_no_input_price_means_no_cache_cost(self):
+        assert ProviderPricing(cache_per_mtok=0.5).cached_cost_usd(100) == 0.0
+        assert ProviderPricing().cached_cost_usd(100) == 0.0
+
+    def test_a_negative_count_is_ignored(self):
+        pricing = ProviderPricing(input_per_mtok=2.0, cache_per_mtok=0.5)
+        assert pricing.cached_cost_usd(-5) == 0.0
+
 
 class TestAsDict:
     """Only the fields that are set are serialised."""
