@@ -266,11 +266,16 @@ not known until it answers, so the cost budget is checked against settled usage 
 ```bash
 curl -H "Authorization: Bearer $KEY" http://localhost:8000/api/usage
 llm-router usage show --key-id key-abc --by-model
+llm-router usage show --by-key            # every key, per‑model rows
+llm-router usage clear --period 2026-11   # delete one month's buckets
 ```
 
 `GET /api/usage` reports the calling key by default (another key with `?key_id=`, a closed month
 with `?period=2026-11`), adds a `budget` block for the caller's own view, and is mapped to the
 `builtin` permission type — so a key needs `builtin` in its `allowed_types` to read it.
+`?by_key=true` adds a `keys` array with every key's totals and per‑model rows.  The `DELETE` on
+the same route (also `builtin`) deletes the ledger buckets of one period — `?period=`, or
+`?all_periods=true` for every month — and is the server‑side half of `llm-router usage clear`.
 
 | Field                  | Meaning                                                    |
 |------------------------|------------------------------------------------------------|
@@ -280,6 +285,7 @@ with `?period=2026-11`), adds a `budget` block for the caller's own view, and is
 | `cost_usd`             | Cost from the answering provider's `pricing` block (0 when unpriced) |
 | `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`, plus `monthly_cost_usd` / `cost_used` / `cost_remaining` / `cost_exceeded` when the policy declares a cost budget |
 | `by_model`             | Fleet-wide per-model roll-up (skip with `?by_model=false`)  |
+| `keys`                 | Per-key rows with each key's totals and `by_model` breakdown (only with `?by_key=true`) |
 | `backend`              | `redis` or `memory` (no auth Redis configured)              |
 
 ---
