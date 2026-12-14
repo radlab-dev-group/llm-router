@@ -312,19 +312,23 @@ def test_by_model_table(capsys, ledger):
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
     assert "input tokens  cached tokens  output tokens" in out
-    assert "total tokens  input cost  cached cost" in out
+    assert "total tokens  |  input cost  cached cost" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
     assert row == [
         "claude-4-opus",
+        "|",
         "1",
         "320",
         "120",
         "30",
         "350",
+        "|",
         "$0.2400",
         "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
 
 
@@ -770,17 +774,43 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
     assert row == [
         "claude-4-opus",
+        "|",
         "1",
         "320",
         "120",
         "30",
         "350",
+        "|",
         "$0.2400",
         "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
     assert ledger.key_calls == [{"key_id": None, "period": PERIOD}]
+
+
+def test_the_per_key_totals_are_fenced_into_groups(capsys, ledger):
+    UsageCommand.run(["show", "--by-key", "--period", PERIOD])
+    out = capsys.readouterr().out
+    row = next(
+        ln for ln in out.splitlines() if "$8.5000" in ln and "|" in ln
+    ).split()
+    assert row == [
+        "3",
+        "400",
+        "120",
+        "70",
+        "470",
+        "|",
+        "$0.2900",
+        "$0.1800",
+        "$8.2100",
+        "|",
+        "$8.5000",
+        "|",
+    ]
 
 
 def test_by_key_with_a_key_id_reads_only_that_key(capsys, ledger):
@@ -855,27 +885,35 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
     assert provider_line.startswith("  opus-7000")
     assert model_line.split() == [
         "claude-4-opus",
+        "|",
         "1",
         "320",
         "120",
         "30",
         "350",
+        "|",
         "$0.2400",
         "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
     assert provider_line.split() == [
         "opus-7000",
+        "|",
         "1",
         "320",
         "120",
         "30",
         "350",
+        "|",
         "$0.2400",
         "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
 
 

@@ -24,6 +24,10 @@ The ``cached cost`` column is the money half of the same split: what those
 cached tokens cost on their own, at the ``cache`` price — a subset of the
 input cost, the same way the count is a subset of the input tokens.
 
+A vertical rule fences the per‑model and per‑key tables into their column
+groups — the token counts, then the costs per direction, then the total —
+so a wide table reads as its groups instead of one long row of numbers.
+
 The ledger is the same one the router writes to (``llm-router:usage:*``), so
 the numbers match ``GET /api/usage`` and the ``budget_monthly_tokens`` gate.
 It is read **directly from Redis** rather than through the running server: a
@@ -95,15 +99,43 @@ class UsageCommand(BaseCommand):
         *,
         aligns: Optional[Sequence[str]] = None,
         gap: str = "  ",
+        separators: Optional[Sequence[int]] = None,
     ) -> str:
-        """Render *headers* and *rows* as an aligned plain‑text table."""
+        """
+        Render *headers* and *rows* as an aligned plain‑text table.
+
+        *separators* names the columns after which a vertical rule is drawn,
+        grouping them into blocks: the rule runs down every row — the header,
+        the dash line and the data rows alike — so a wide table reads as its
+        groups instead of one long row of numbers.
+        """
         n_cols = len(headers)
         aligns = tuple(aligns or ("l" * n_cols))
+        rules = set(separators or ())
+        is_rule: List[bool] = []
+        col_aligns: List[str] = []
+        for i in range(n_cols):
+            is_rule.append(False)
+            col_aligns.append(aligns[i])
+            if i in rules:
+                is_rule.append(True)
+                col_aligns.append("l")
+
+        def expand(cells: Sequence[Any]) -> List[str]:
+            out: List[str] = []
+            for i, cell in enumerate(cells):
+                out.append(str(cell))
+                if i in rules:
+                    out.append("|")
+            return out
+
+        header = expand(headers)
+        body = [expand(row) for row in rows]
 
         def width(col: int) -> int:
             return max(
-                [len(str(headers[col]))] + [len(str(row[col])) for row in rows]
-                or [len(str(headers[col]))]
+                [len(header[col])] + [len(row[col]) for row in body]
+                or [len(header[col])]
             )
 
         def format_row(cells: Sequence[str]) -> str:
@@ -112,13 +144,15 @@ class UsageCommand(BaseCommand):
                 text = str(cell)
                 parts.append(
                     f"{text:>{width(i)}}"
-                    if aligns[i] == "r"
+                    if col_aligns[i] == "r"
                     else f"{text:<{width(i)}}"
                 )
             return gap.join(parts)
 
-        separator = gap.join("-" * width(i) for i in range(n_cols))
-        lines = [format_row(headers), separator, *(format_row(r) for r in rows)]
+        separator = gap.join(
+            "|" if is_rule[i] else "-" * width(i) for i in range(len(header))
+        )
+        lines = [format_row(header), separator, *(format_row(r) for r in body)]
         return "\n".join(lines)
 
     @classmethod
@@ -146,6 +180,9 @@ class UsageCommand(BaseCommand):
         the model's totals sit above the providers they split across.  The
         provider rows carry the same cells, which is what makes the split
         checkable: they add up to the model's row.
+
+        A vertical rule fences the columns into their groups: the model's
+        name, the token counts, the costs per direction, the total.
         """
         table: List[List[str]] = []
         for row in rows:
@@ -172,6 +209,7 @@ class UsageCommand(BaseCommand):
             ],
             table,
             aligns=("l", "r", "r", "r", "r", "r", "r", "r", "r", "r"),
+            separators=(0, 5, 8, 9),
         )
 
     @staticmethod
@@ -737,6 +775,9 @@ class UsageCommand(BaseCommand):
         cost everyone"; this answers the other half — "what did *this* key
         spend, and on what" — which only the per‑(key, model) buckets know.
         A key recorded before the breakdown existed simply shows its totals.
+
+        The totals table is fenced into its groups the same way — the token
+        counts, the costs per direction, the total — without the name column.
         """
         print()
         print(f"Keys: {len(rows)}")
@@ -771,6 +812,7 @@ class UsageCommand(BaseCommand):
                             ]
                         ],
                         aligns=("r",) * 9,
+                        separators=(4, 7, 8),
                     )
                 )
             )

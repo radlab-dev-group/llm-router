@@ -261,10 +261,10 @@ output cost    $8.2100
 cost           $8.5000
 
 Per model:
-model           requests  input tokens  cached tokens  output tokens  total tokens  input cost  cached cost  output cost     cost
---------------  --------  ------------  -------------  -------------  ------------  ----------  -----------  -----------  -------
-claude-4-opus          1           320            120             30           350     $0.2400      $0.1800      $8.0100  $8.2500
-google/gemma-3         2           100              0             20           120     $0.0500      $0.0000      $0.2000  $0.2500
+model           |  requests  input tokens  cached tokens  output tokens  total tokens  |  input cost  cached cost  output cost  |     cost  |
+--------------  |  --------  ------------  -------------  -------------  ------------  |  ----------  -----------  -----------  |  -------  |
+claude-4-opus   |         1           320            120             30           350  |     $0.2400      $0.1800      $8.0100  |  $8.2500  |
+google/gemma-3  |         2           100              0             20           120  |     $0.0500      $0.0000      $0.2000  |  $0.2500  |
 ```
 
 ### `show` — flags
@@ -293,6 +293,10 @@ optional `cache` price is what that part is costed at; a month recorded before t
 shows zeros there. The `cached cost` column is the money half of the same split: what those cached
 tokens cost on their own, at the `cache` price — a subset of the input cost, the same way the count
 is a subset of the input tokens.
+
+A vertical rule fences the per-model and per-key tables into their column groups — the model's name,
+the token counts, the costs per direction, the total — so the table reads as its groups instead of
+one long row of numbers.
 
 `--by-key` answers the other half of the question `--by-model` asks: not "what did this model cost
 everyone" but "what did *this* key spend, and on what". Every key gets its totals and its own
