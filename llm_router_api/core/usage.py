@@ -42,8 +42,11 @@ Every bucket also carries ``cached_tokens``: the part of the input the
 provider served from its prefix cache.  It is a **subset** of the input
 tokens, not an addition to them — the total stays ``input + output`` — so
 a report can show the cache doing its work without a second family of
-counters.  A bucket written before the field existed simply does not carry
-it and reads ``0``.
+counters.  The money half of the split rides beside it as
+``cached_cost_micro``: what the cached part cost on its own, a subset of
+the input cost the same way the count is a subset of the input tokens.
+A bucket written before the fields existed simply does not carry them and
+reads ``0``.
 """
 
 from __future__ import annotations
@@ -78,10 +81,15 @@ FIELD_CACHED = "cached_tokens"
 FIELD_COST = "cost_micro"
 #: The cost of each direction on its own, beside the total: a total alone
 #: cannot be checked against a price set per direction.  A bucket written
-#: before the split existed simply does not carry the two fields, and its
+#: before the split existed simply does not carry the fields, and its
 #: rows read ``0.0`` for the split rather than failing.
 FIELD_INPUT_COST = "input_cost_micro"
 FIELD_OUTPUT_COST = "output_cost_micro"
+#: What :data:`FIELD_CACHED` cost on its own, at the ``cache`` price — a
+#: **subset** of :data:`FIELD_INPUT_COST`, the same way the count is a subset
+#: of the input tokens.  A bucket written before the field existed does not
+#: carry it and reads ``0``.
+FIELD_CACHED_COST = "cached_cost_micro"
 
 #: Hash field of a **model** roll‑up bucket: the name the model is
 #: known by.  The bucket's own key carries the model's slug (no ``:``,
@@ -573,6 +581,7 @@ class TokenUsageLedger:
         cost_usd: float = 0.0,
         input_cost_usd: float = 0.0,
         output_cost_usd: float = 0.0,
+        cached_cost_usd: float = 0.0,
         cached_tokens: int = 0,
         provider_id: str = "",
         period: Optional[str] = None,
@@ -601,6 +610,10 @@ class TokenUsageLedger:
             price.  Both stay ``0.0`` when a caller knows only the total —
             the split then reads as zero, like a bucket written before the
             split existed.
+        cached_cost_usd : float
+            What the cached tokens cost on their own, at the ``cache`` price
+            — a subset of *input_cost_usd*, the same way *cached_tokens* is
+            a subset of the prompt.
         cached_tokens : int
             The part of the prompt served from the provider's prefix cache —
             a subset of *prompt_tokens*, counted beside it rather than added
@@ -625,6 +638,7 @@ class TokenUsageLedger:
             FIELD_INPUT: prompt_tokens,
             FIELD_OUTPUT: completion_tokens,
             FIELD_CACHED: max(0, int(cached_tokens or 0)),
+            FIELD_CACHED_COST: int(round(max(0.0, cached_cost_usd) * MICRO_UNITS)),
             FIELD_COST: int(round(max(0.0, cost_usd) * MICRO_UNITS)),
             FIELD_INPUT_COST: int(round(max(0.0, input_cost_usd) * MICRO_UNITS)),
             FIELD_OUTPUT_COST: int(round(max(0.0, output_cost_usd) * MICRO_UNITS)),
@@ -802,7 +816,8 @@ class TokenUsageLedger:
         Dict[str, Any]
             ``{"period", "key_id", "requests", "input_tokens",
             "cached_tokens", "output_tokens", "total_tokens",
-            "input_cost_usd", "output_cost_usd", "cost_usd", "backend"}``,
+            "input_cost_usd", "cached_cost_usd", "output_cost_usd",
+            "cost_usd", "backend"}``,
             plus ``"by_model"``
             when *with_models* — each row carrying ``"by_provider"`` when
             *with_providers*.
@@ -818,6 +833,7 @@ class TokenUsageLedger:
             FIELD_COST: 0,
             FIELD_INPUT_COST: 0,
             FIELD_OUTPUT_COST: 0,
+            FIELD_CACHED_COST: 0,
         }
         for found in keys:
             data = self._read_bucket(bucket_key(found, label))
@@ -833,6 +849,7 @@ class TokenUsageLedger:
             "output_tokens": totals[FIELD_OUTPUT],
             "total_tokens": totals[FIELD_INPUT] + totals[FIELD_OUTPUT],
             "input_cost_usd": round(totals[FIELD_INPUT_COST] / MICRO_UNITS, 6),
+            "cached_cost_usd": round(totals[FIELD_CACHED_COST] / MICRO_UNITS, 6),
             "output_cost_usd": round(totals[FIELD_OUTPUT_COST] / MICRO_UNITS, 6),
             "cost_usd": round(totals[FIELD_COST] / MICRO_UNITS, 6),
             "backend": self.backend,
@@ -871,6 +888,9 @@ class TokenUsageLedger:
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
                         int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "cached_cost_usd": round(
+                        int(data.get(FIELD_CACHED_COST) or 0) / MICRO_UNITS, 6
                     ),
                     "output_cost_usd": round(
                         int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
@@ -934,6 +954,9 @@ class TokenUsageLedger:
                     "input_cost_usd": round(
                         int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
                     ),
+                    "cached_cost_usd": round(
+                        int(data.get(FIELD_CACHED_COST) or 0) / MICRO_UNITS, 6
+                    ),
                     "output_cost_usd": round(
                         int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
                     ),
@@ -979,6 +1002,9 @@ class TokenUsageLedger:
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
                         int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "cached_cost_usd": round(
+                        int(data.get(FIELD_CACHED_COST) or 0) / MICRO_UNITS, 6
                     ),
                     "output_cost_usd": round(
                         int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
@@ -1027,6 +1053,9 @@ class TokenUsageLedger:
                     "total_tokens": prompt + completion,
                     "input_cost_usd": round(
                         int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "cached_cost_usd": round(
+                        int(data.get(FIELD_CACHED_COST) or 0) / MICRO_UNITS, 6
                     ),
                     "output_cost_usd": round(
                         int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
@@ -1509,7 +1538,8 @@ class UsageReporter:
             a subset of *prompt_tokens*, clamped to it.  It is priced at the
             ``cache`` price when the provider's block carries one and at the
             input price when it does not, and it is counted on its own beside
-            the two directions in Prometheus.
+            the two directions in Prometheus — its cost rides along the same
+            way, a subset of the input cost.
         """
         prompt_tokens = int(prompt_tokens or 0)
         completion_tokens = int(completion_tokens or 0)
@@ -1528,9 +1558,11 @@ class UsageReporter:
         pricing = getattr(provider, "pricing", None)
 
         input_cost = 0.0
+        cached_cost = 0.0
         output_cost = 0.0
         if pricing is not None and pricing.is_known():
             input_cost = pricing.cost_usd(prompt_tokens, 0, cached_tokens)
+            cached_cost = pricing.cached_cost_usd(cached_tokens)
             output_cost = pricing.cost_usd(0, completion_tokens)
         cost_usd = input_cost + output_cost
 
@@ -1563,7 +1595,11 @@ class UsageReporter:
                     count=completion_tokens,
                     provider_type=provider_type,
                 )
-            for direction, usd in (("input", input_cost), ("output", output_cost)):
+            for direction, usd in (
+                ("input", input_cost),
+                ("cached", cached_cost),
+                ("output", output_cost),
+            ):
                 if usd:
                     _safe_record(
                         metrics.record_cost,
@@ -1582,6 +1618,7 @@ class UsageReporter:
             cost_usd=cost_usd,
             input_cost_usd=input_cost,
             output_cost_usd=output_cost,
+            cached_cost_usd=cached_cost,
             cached_tokens=cached_tokens,
             provider_id=provider_id,
         )

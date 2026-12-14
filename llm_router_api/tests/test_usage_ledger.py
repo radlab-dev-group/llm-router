@@ -21,6 +21,7 @@ from llm_router_api.core.pricing import ProviderPricing  # noqa: E402
 from llm_router_api.core.usage import (  # noqa: E402
     ANONYMOUS_KEY_ID,
     FIELD_CACHED,
+    FIELD_CACHED_COST,
     FIELD_COST,
     FIELD_INPUT,
     FIELD_INPUT_COST,
@@ -706,6 +707,7 @@ class TestCachedTokens:
             100,
             5,
             cached_tokens=30,
+            cached_cost_usd=0.003,
             provider_id="host:7000",
             period="2026-12",
         )
@@ -716,6 +718,7 @@ class TestCachedTokens:
             provider_bucket_key("m1", "host:7000", "2026-12"),
         ):
             assert server.hashes[bucket][FIELD_CACHED] == 30
+            assert server.hashes[bucket][FIELD_CACHED_COST] == 3000
 
     def test_the_cached_count_travels_into_every_view(self):
         ledger = TokenUsageLedger(redis_client=None)
@@ -725,16 +728,22 @@ class TestCachedTokens:
             100,
             5,
             cached_tokens=30,
+            cached_cost_usd=0.003,
             provider_id="host:7000",
             period="2026-12",
         )
         snap = ledger.snapshot(key_id="k1", period="2026-12", with_providers=True)
         assert snap["cached_tokens"] == 30
+        assert snap["cached_cost_usd"] == 0.003
         assert snap["by_model"][0]["cached_tokens"] == 30
+        assert snap["by_model"][0]["cached_cost_usd"] == 0.003
         assert snap["by_model"][0]["by_provider"][0]["cached_tokens"] == 30
+        assert snap["by_model"][0]["by_provider"][0]["cached_cost_usd"] == 0.003
         row = ledger.keys_snapshot(period="2026-12")["keys"][0]
         assert row["cached_tokens"] == 30
+        assert row["cached_cost_usd"] == 0.003
         assert row["by_model"][0]["cached_tokens"] == 30
+        assert row["by_model"][0]["cached_cost_usd"] == 0.003
 
     def test_a_bucket_without_the_field_reads_zero(self):
         """A month recorded before the field existed still reports."""
@@ -747,6 +756,7 @@ class TestCachedTokens:
         }
         snap = ledger.snapshot(key_id="k1", period="2026-12")
         assert snap["cached_tokens"] == 0
+        assert snap["cached_cost_usd"] == 0.0
         assert snap["by_model"] == []
 
 
@@ -941,7 +951,13 @@ class TestUsageReporter:
         assert snap["total_tokens"] == 110
         # 70 uncached @1/M + 30 cached @0.1/M
         assert round(snap["input_cost_usd"], 8) == 0.000073
-        assert {row["direction"] for row in metrics.cost} == {"input", "output"}
+        # 30 cached @0.1/M, on their own
+        assert round(snap["cached_cost_usd"], 8) == 0.000003
+        assert {row["direction"] for row in metrics.cost} == {
+            "input",
+            "cached",
+            "output",
+        }
 
     def test_cached_without_a_cache_price_uses_the_input_price(self):
         metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
@@ -950,6 +966,8 @@ class TestUsageReporter:
         snap = ledger.snapshot(key_id="k1")
         assert snap["cached_tokens"] == 30
         assert round(snap["input_cost_usd"], 8) == 0.0001
+        # The fallback: 30 @1/M, the input price
+        assert round(snap["cached_cost_usd"], 8) == 0.00003
 
     def test_cached_is_clamped_to_the_prompt(self):
         metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
@@ -960,6 +978,8 @@ class TestUsageReporter:
             row for row in metrics.tokens if row["direction"] == "cached"
         )
         assert cached_row["count"] == 10
+        # Clamped to the prompt: 10 @1/M, not 999
+        assert round(snap["cached_cost_usd"], 8) == 0.00001
 
     def test_no_cached_tokens_records_no_direction(self):
         metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)

@@ -190,13 +190,15 @@ Cost of the tokens above, in **USD**, computed from the `pricing` block of the
 see [MODELS_CONFIG.md](MODELS_CONFIG.md)). The router — not the dashboard — knows
 the price, so a query no longer has to hard‑code it.
 
-**Labels:** `model_name`, `direction` (`input` / `output`), `provider_type`, `provider_id`
+**Labels:** `model_name`, `direction` (`input` / `output` / `cached`), `provider_type`, `provider_id`
 
 `provider_id` is the label that makes a failover leg billable to the provider that
-actually answered.  The cost directions stay `input` / `output`: what the cached
-part of the input cost is folded into `direction="input"`, at the `cache` price
-when the provider's `pricing` block carries one and at the `input` price when it
-does not.
+actually answered.  `direction="cached"` is the money half of the token split: what
+the part of the input the prefix cache served cost on its own — at the `cache` price
+when the provider's `pricing` block carries one and at the `input` price when it does
+not.  It is a **subset** of `direction="input"` cost, the same way the cached tokens
+are a subset of the input tokens: summing the directions counts the cached part twice
+by design, and the series is only emitted when the cached part costs something.
 
 **Only priced providers are counted.** A provider without a `pricing` block (and
 whose model has none to inherit) emits tokens but no cost — which is the correct
@@ -207,6 +209,7 @@ answer for a self‑hosted vLLM/Ollama provider on your own hardware
 
 ```
 llm_router_cost_usd_total{model_name="claude-sonnet-4", direction="input", provider_type="bedrock_converse", provider_id="bedrock-1"} 37.5
+llm_router_cost_usd_total{model_name="claude-sonnet-4", direction="cached", provider_type="bedrock_converse", provider_id="bedrock-1"} 30.0
 llm_router_cost_usd_total{model_name="claude-sonnet-4", direction="output", provider_type="bedrock_converse", provider_id="bedrock-1"} 150.0
 llm_router_cost_usd_total{model_name="google/gemma-3-12b-it", direction="input", provider_type="vllm", provider_id="vllm-1"} 0
 ```

@@ -285,6 +285,7 @@ on the same route (also `builtin`) deletes the ledger buckets of one period — 
 | `cached_tokens`        | The part of the prompt the provider's prefix cache served — a subset of `input_tokens`, not an addition to it (0 before the field existed) |
 | `output_tokens`        | Completion tokens                                          |
 | `input_cost_usd`       | What the input tokens cost alone, from the `input` price (0 before the split existed) |
+| `cached_cost_usd`      | What the cached tokens cost alone, at the `cache` price — a subset of `input_cost_usd`, the same way `cached_tokens` is a subset of `input_tokens` (0 before the field existed) |
 | `output_cost_usd`      | What the output tokens cost alone, from the `output` price |
 | `cost_usd`             | Cost from the answering provider's `pricing` block (0 when unpriced) |
 | `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`, plus `monthly_cost_usd` / `cost_used` / `cost_remaining` / `cost_exceeded` when the policy declares a cost budget |

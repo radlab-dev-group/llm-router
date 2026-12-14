@@ -85,6 +85,7 @@ class Usage(EndpointWithHttpRequestI):
         "output_tokens",
         "total_tokens",
         "input_cost_usd",
+        "cached_cost_usd",
         "output_cost_usd",
         "cost_usd",
     )

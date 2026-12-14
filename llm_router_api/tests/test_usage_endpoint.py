@@ -50,6 +50,7 @@ def _ledger() -> TokenUsageLedger:
         input_cost_usd=0.05,
         output_cost_usd=0.20,
         cached_tokens=40,
+        cached_cost_usd=0.02,
         provider_id="gemma-7000",
         period=PERIOD,
     )
@@ -204,6 +205,7 @@ class TestEnvelope:
             "output_tokens",
             "total_tokens",
             "input_cost_usd",
+            "cached_cost_usd",
             "output_cost_usd",
             "cost_usd",
             "period",
@@ -217,10 +219,13 @@ class TestEnvelope:
         body = _report(key_id="k1", monkeypatch=monkeypatch)
         assert body["input_cost_usd"] == 0.8
         assert body["output_cost_usd"] == 7.7
+        assert body["cached_cost_usd"] == 0.02
         assert body["cached_tokens"] == 40
         rows = {row["model"]: row for row in body["by_model"]}
         assert rows["google/gemma-3"]["cached_tokens"] == 40
+        assert rows["google/gemma-3"]["cached_cost_usd"] == 0.02
         assert rows["claude-4-opus"]["cached_tokens"] == 0
+        assert rows["claude-4-opus"]["cached_cost_usd"] == 0.0
 
 
 class TestWhoseUsage:
