@@ -25,8 +25,9 @@ cached tokens cost on their own, at the ``cache`` price — a subset of the
 input cost, the same way the count is a subset of the input tokens.
 
 A vertical rule fences the per‑model and per‑key tables into their column
-groups — the token counts, then the costs per direction, then the total —
-so a wide table reads as its groups instead of one long row of numbers.
+groups — the request count, the token counts, the costs per direction,
+the total — so a wide table reads as its groups instead of one long row
+of numbers.
 
 The ledger is the same one the router writes to (``llm-router:usage:*``), so
 the numbers match ``GET /api/usage`` and the ``budget_monthly_tokens`` gate.
@@ -182,7 +183,8 @@ class UsageCommand(BaseCommand):
         checkable: they add up to the model's row.
 
         A vertical rule fences the columns into their groups: the model's
-        name, the token counts, the costs per direction, the total.
+        name, the request count, the token counts, the costs per direction,
+        the total.
         """
         table: List[List[str]] = []
         for row in rows:
@@ -209,7 +211,7 @@ class UsageCommand(BaseCommand):
             ],
             table,
             aligns=("l", "r", "r", "r", "r", "r", "r", "r", "r", "r"),
-            separators=(0, 5, 8, 9),
+            separators=(0, 1, 5, 8, 9),
         )
 
     @staticmethod
@@ -776,8 +778,9 @@ class UsageCommand(BaseCommand):
         spend, and on what" — which only the per‑(key, model) buckets know.
         A key recorded before the breakdown existed simply shows its totals.
 
-        The totals table is fenced into its groups the same way — the token
-        counts, the costs per direction, the total — without the name column.
+        The totals table is fenced into its groups the same way — the
+        request count, the token counts, the costs per direction, the total
+        — without the name column.
         """
         print()
         print(f"Keys: {len(rows)}")
@@ -812,7 +815,7 @@ class UsageCommand(BaseCommand):
                             ]
                         ],
                         aligns=("r",) * 9,
-                        separators=(4, 7, 8),
+                        separators=(0, 4, 7, 8),
                     )
                 )
             )

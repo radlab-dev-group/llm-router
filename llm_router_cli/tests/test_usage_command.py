@@ -311,6 +311,7 @@ def test_by_model_table(capsys, ledger):
     assert "Per model:" in out
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
+    assert "requests  |  input tokens" in out
     assert "input tokens  cached tokens  output tokens" in out
     assert "total tokens  |  input cost  cached cost" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
@@ -318,6 +319,7 @@ def test_by_model_table(capsys, ledger):
         "claude-4-opus",
         "|",
         "1",
+        "|",
         "320",
         "120",
         "30",
@@ -776,6 +778,7 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
         "claude-4-opus",
         "|",
         "1",
+        "|",
         "320",
         "120",
         "30",
@@ -799,6 +802,7 @@ def test_the_per_key_totals_are_fenced_into_groups(capsys, ledger):
     ).split()
     assert row == [
         "3",
+        "|",
         "400",
         "120",
         "70",
@@ -887,6 +891,7 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
         "claude-4-opus",
         "|",
         "1",
+        "|",
         "320",
         "120",
         "30",
@@ -903,6 +908,7 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
         "opus-7000",
         "|",
         "1",
+        "|",
         "320",
         "120",
         "30",
