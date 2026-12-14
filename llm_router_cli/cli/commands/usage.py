@@ -16,6 +16,11 @@
 it — the ids of the model config — and the provider rows sit under the
 model's row and add up to it.
 
+Every table carries a ``cached tokens`` column beside the input tokens: the
+part of the prompt the provider served from its prefix cache.  It is a
+subset of the input, not an addition to it — the total stays input + output
+— and a month recorded before the field existed simply shows zeros there.
+
 The ledger is the same one the router writes to (``llm-router:usage:*``), so
 the numbers match ``GET /api/usage`` and the ``budget_monthly_tokens`` gate.
 It is read **directly from Redis** rather than through the running server: a
@@ -119,6 +124,7 @@ class UsageCommand(BaseCommand):
         return [
             cls._human_int(row.get("requests")),
             cls._human_int(row.get("input_tokens")),
+            cls._human_int(row.get("cached_tokens") or 0),
             cls._human_int(row.get("output_tokens")),
             cls._human_int(row.get("total_tokens")),
             cls._money(row.get("input_cost_usd")),
@@ -152,6 +158,7 @@ class UsageCommand(BaseCommand):
                 "model",
                 "requests",
                 "input tokens",
+                "cached tokens",
                 "output tokens",
                 "total tokens",
                 "input cost",
@@ -159,7 +166,7 @@ class UsageCommand(BaseCommand):
                 "cost",
             ],
             table,
-            aligns=("l", "r", "r", "r", "r", "r", "r", "r"),
+            aligns=("l", "r", "r", "r", "r", "r", "r", "r", "r"),
         )
 
     @staticmethod
@@ -687,6 +694,7 @@ class UsageCommand(BaseCommand):
         rows: List[List[str]] = [
             ["requests", cls._human_int(snapshot.get("requests"))],
             ["input tokens", cls._human_int(snapshot.get("input_tokens"))],
+            ["cached tokens", cls._human_int(snapshot.get("cached_tokens") or 0)],
             ["output tokens", cls._human_int(snapshot.get("output_tokens"))],
             ["total tokens", cls._human_int(snapshot.get("total_tokens"))],
             ["input cost", cls._money(snapshot.get("input_cost_usd"))],
@@ -735,6 +743,7 @@ class UsageCommand(BaseCommand):
                         [
                             "requests",
                             "input tokens",
+                            "cached tokens",
                             "output tokens",
                             "total tokens",
                             "input cost",
@@ -745,6 +754,7 @@ class UsageCommand(BaseCommand):
                             [
                                 cls._human_int(row.get("requests")),
                                 cls._human_int(row.get("input_tokens")),
+                                cls._human_int(row.get("cached_tokens") or 0),
                                 cls._human_int(row.get("output_tokens")),
                                 cls._human_int(row.get("total_tokens")),
                                 cls._money(row.get("input_cost_usd")),
@@ -752,7 +762,7 @@ class UsageCommand(BaseCommand):
                                 cls._money(row.get("cost_usd")),
                             ]
                         ],
-                        aligns=("r",) * 7,
+                        aligns=("r",) * 8,
                     )
                 )
             )

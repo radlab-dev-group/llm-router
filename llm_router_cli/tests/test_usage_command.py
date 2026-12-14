@@ -73,6 +73,7 @@ class FakeLedger:
             "key_id": key_id or "*",
             "requests": 3,
             "input_tokens": 400,
+            "cached_tokens": 120,
             "output_tokens": 70,
             "total_tokens": 470,
             "input_cost_usd": 0.29,
@@ -84,6 +85,7 @@ class FakeLedger:
                     "model": "claude-4-opus",
                     "requests": 1,
                     "input_tokens": 320,
+                    "cached_tokens": 120,
                     "output_tokens": 30,
                     "total_tokens": 350,
                     "input_cost_usd": 0.24,
@@ -94,6 +96,7 @@ class FakeLedger:
                     "model": "google_gemma-3",
                     "requests": 2,
                     "input_tokens": 100,
+                    "cached_tokens": 0,
                     "output_tokens": 20,
                     "total_tokens": 120,
                     "input_cost_usd": 0.05,
@@ -109,6 +112,7 @@ class FakeLedger:
                     "provider_id": "opus-7000",
                     "requests": 1,
                     "input_tokens": 320,
+                    "cached_tokens": 120,
                     "output_tokens": 30,
                     "total_tokens": 350,
                     "input_cost_usd": 0.24,
@@ -134,6 +138,7 @@ class FakeLedger:
                     "key_id": "key-abc",
                     "requests": 3,
                     "input_tokens": 400,
+                    "cached_tokens": 120,
                     "output_tokens": 70,
                     "total_tokens": 470,
                     "input_cost_usd": 0.29,
@@ -144,6 +149,7 @@ class FakeLedger:
                             "model": "claude-4-opus",
                             "requests": 1,
                             "input_tokens": 320,
+                            "cached_tokens": 120,
                             "output_tokens": 30,
                             "total_tokens": 350,
                             "input_cost_usd": 0.24,
@@ -154,6 +160,7 @@ class FakeLedger:
                             "model": "google_gemma-3",
                             "requests": 2,
                             "input_tokens": 100,
+                            "cached_tokens": 0,
                             "output_tokens": 20,
                             "total_tokens": 120,
                             "input_cost_usd": 0.05,
@@ -166,6 +173,7 @@ class FakeLedger:
                     "key_id": "key-xyz",
                     "requests": 1,
                     "input_tokens": 7,
+                    "cached_tokens": 0,
                     "output_tokens": 3,
                     "total_tokens": 10,
                     "input_cost_usd": 0.0,
@@ -294,13 +302,14 @@ def test_by_model_table(capsys, ledger):
     assert "Per model:" in out
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
-    assert "input tokens  output tokens  total tokens" in out
+    assert "input tokens  cached tokens  output tokens" in out
     assert "total tokens  input cost  output cost" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
     assert row == [
         "claude-4-opus",
         "1",
         "320",
+        "120",
         "30",
         "350",
         "$0.2400",
@@ -753,6 +762,7 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
         "claude-4-opus",
         "1",
         "320",
+        "120",
         "30",
         "350",
         "$0.2400",
@@ -836,6 +846,7 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
         "claude-4-opus",
         "1",
         "320",
+        "120",
         "30",
         "350",
         "$0.2400",
@@ -846,6 +857,7 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
         "opus-7000",
         "1",
         "320",
+        "120",
         "30",
         "350",
         "$0.2400",
