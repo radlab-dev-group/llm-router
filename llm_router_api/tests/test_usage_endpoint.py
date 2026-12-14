@@ -20,11 +20,18 @@ from typing import Any, Dict, Optional  # noqa: E402
 from flask import Flask, g  # noqa: E402
 
 import llm_router_api.core.usage as usage_module  # noqa: E402
+from llm_router_api.base.constants import DEFAULT_API_PREFIX  # noqa: E402
 from llm_router_api.core.usage import (  # noqa: E402
     ANONYMOUS_KEY_ID,
     TokenUsageLedger,
 )
-from llm_router_api.endpoints.builtin.builtin_usage import Usage  # noqa: E402
+from llm_router_api.endpoints.builtin.builtin_usage import (  # noqa: E402
+    Usage,
+    UsageClear,
+)
+from llm_router_api.register.register import (  # noqa: E402
+    FlaskEndpointRegistrar,
+)
 
 PERIOD = "2026-12"
 
@@ -102,6 +109,40 @@ def _report(
     finally:
         if context is not None:
             context.pop()
+    assert out["status"] is True
+    return out["body"]
+
+
+def _clear_report(
+    params: Optional[Dict[str, Any]] = None,
+    monkeypatch: Any = None,
+    ledger: Optional[TokenUsageLedger] = None,
+) -> Dict[str, Any]:
+    """
+    Call :meth:`UsageClear.prepare_payload` and return the body.
+
+    Parameters
+    ----------
+    params : Optional[Dict[str, Any]]
+        Query parameters to pass.
+    monkeypatch : Any
+        pytest monkeypatch, used to swap the process‑wide ledger.
+    ledger : Optional[TokenUsageLedger]
+        Ledger to serve; a populated one when omitted.
+
+    Returns
+    -------
+    Dict[str, Any]
+        The ``body`` of the response envelope.
+    """
+    if monkeypatch is not None:
+        monkeypatch.setattr(
+            usage_module,
+            "get_usage_ledger",
+            lambda: ledger if ledger is not None else _ledger(),
+        )
+    endpoint = UsageClear()
+    out = endpoint.prepare_payload(params)
     assert out["status"] is True
     return out["body"]
 
@@ -220,6 +261,45 @@ class TestByModel:
             ledger=TokenUsageLedger(redis_client=None),
         )
         assert body["by_model"] == []
+
+
+class TestByKey:
+    """The per‑key breakdown — every key with its own per‑model rows."""
+
+    def test_keys_are_absent_by_default(self, monkeypatch):
+        body = _report(key_id="k1", monkeypatch=monkeypatch)
+        assert "keys" not in body
+
+    def test_false_keeps_them_absent(self, monkeypatch):
+        body = _report({"by_key": "false"}, monkeypatch=monkeypatch)
+        assert "keys" not in body
+
+    def test_true_adds_the_per_key_rows(self, monkeypatch):
+        body = _report({"by_key": "true"}, key_id="k1", monkeypatch=monkeypatch)
+        keys = body["keys"]
+        assert [row["key_id"] for row in keys] == ["k1", "k2"]
+        assert keys[0]["total_tokens"] == 470
+        assert {row["model"] for row in keys[0]["by_model"]} == {
+            "claude-4-opus",
+            "google/gemma-3",
+        }
+        assert keys[1]["by_model"][0]["model"] == "google/gemma-3"
+
+    def test_one_is_true_too(self, monkeypatch):
+        body = _report({"by_key": 1}, monkeypatch=monkeypatch)
+        assert body["keys"]
+
+    def test_a_key_id_filters_the_rows(self, monkeypatch):
+        body = _report({"by_key": "true", "key_id": "k2"}, monkeypatch=monkeypatch)
+        assert [row["key_id"] for row in body["keys"]] == ["k2"]
+
+    def test_an_empty_ledger_has_no_rows(self, monkeypatch):
+        body = _report(
+            {"by_key": "true"},
+            monkeypatch=monkeypatch,
+            ledger=TokenUsageLedger(redis_client=None),
+        )
+        assert body["keys"] == []
 
 
 class TestBudget:
@@ -351,8 +431,96 @@ class TestRegistration:
         endpoint = Usage()
         assert endpoint.EP_DONT_NEED_GUARDRAIL_AND_MASKING is True
         assert endpoint.REQUIRED_ARGS == []
-        assert endpoint.OPTIONAL_ARGS == ["key_id", "period", "by_model"]
+        assert endpoint.OPTIONAL_ARGS == [
+            "key_id",
+            "period",
+            "by_model",
+            "by_key",
+        ]
         assert endpoint.SYSTEM_PROMPT_NAME is None
 
     def test_custom_ep_name(self):
         assert Usage(ep_name="tokens").name == "tokens"
+
+
+class TestClearEndpoint:
+    """``DELETE /api/usage`` — the server‑side half of ``usage clear``."""
+
+    def test_method_and_route(self):
+        endpoint = UsageClear()
+        assert endpoint.name == "usage"
+        assert endpoint.method == "DELETE"
+        assert "DELETE" in endpoint.METHODS
+
+    def test_guardrail_and_masking_exemption(self):
+        endpoint = UsageClear()
+        assert endpoint.EP_DONT_NEED_GUARDRAIL_AND_MASKING is True
+        assert endpoint.REQUIRED_ARGS == []
+        assert endpoint.OPTIONAL_ARGS == ["period", "all_periods"]
+        assert endpoint.SYSTEM_PROMPT_NAME is None
+
+    def test_direct_return_is_set(self, monkeypatch):
+        endpoint = UsageClear()
+        endpoint.prepare_payload(None)
+        assert endpoint.direct_return is True
+
+    def test_the_summary_comes_back(self, monkeypatch):
+        body = _clear_report({"period": PERIOD}, monkeypatch=monkeypatch)
+        assert body["period"] == PERIOD
+        assert body["all_periods"] is False
+        assert body["keys"] == 2
+        assert body["models"] == 2
+        assert body["key_models"] == 3
+        assert body["tokens"] == 480
+        assert body["cost_usd"] == 8.5
+
+    def test_all_periods_clears_every_month(self, monkeypatch):
+        ledger = _ledger()
+        ledger.record("k1", "claude-4-opus", 1, 1, period="2026-11")
+        body = _clear_report(
+            {"all_periods": "true"}, monkeypatch=monkeypatch, ledger=ledger
+        )
+        assert body["period"] == "*"
+        assert body["all_periods"] is True
+        assert body["tokens"] == 482  # 480 for 2026-12 + 2 for 2026-11
+
+    def test_the_current_period_is_the_default(self, monkeypatch):
+        body = _clear_report({}, monkeypatch=monkeypatch)
+        assert body["period"] == usage_module.current_period()
+
+    def test_an_empty_ledger_clears_nothing(self, monkeypatch):
+        body = _clear_report(
+            {"period": PERIOD},
+            monkeypatch=monkeypatch,
+            ledger=TokenUsageLedger(redis_client=None),
+        )
+        assert body["buckets"] == 0
+        assert body["tokens"] == 0
+
+
+class TestRoutePairing:
+    """The ``GET`` and the ``DELETE`` live on the same route, side by side."""
+
+    def test_get_and_delete_are_registered_together(self, monkeypatch):
+        ledger = _ledger()
+        monkeypatch.setattr(usage_module, "get_usage_ledger", lambda: ledger)
+        app = Flask("usage-pairing-test")
+        registrar = FlaskEndpointRegistrar(app=app)
+        registrar.register_endpoint(Usage())
+        registrar.register_endpoint(UsageClear())
+
+        client = app.test_client()
+        got = client.get(f"{DEFAULT_API_PREFIX}/usage")
+        assert got.status_code == 200
+        assert got.get_json()["body"]["total_tokens"] == 480
+
+        cleared = client.delete(
+            f"{DEFAULT_API_PREFIX}/usage", query_string={"period": PERIOD}
+        )
+        assert cleared.status_code == 200
+        body = cleared.get_json()["body"]
+        assert body["period"] == PERIOD
+        assert body["buckets"] == 7  # 2 keys + 2 models + 3 breakdowns
+
+        after = client.get(f"{DEFAULT_API_PREFIX}/usage?period={PERIOD}")
+        assert after.get_json()["body"]["total_tokens"] == 0
