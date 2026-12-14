@@ -239,6 +239,7 @@ llm-router usage show --period 2026-11     # a month that already closed
 llm-router usage show --by-model --json    # machine-readable
 llm-router usage show --url localhost:8080 # through a running server
 llm-router usage show --by-key             # every key, per-model rows
+llm-router usage show --by-provider        # every model, per provider
 llm-router usage clear                     # delete this month's buckets
 llm-router usage clear --all-periods -y    # delete every month, no prompt
 llm-router usage clear --url localhost:8080 # through a running server
@@ -272,6 +273,7 @@ google/gemma-3         2           100             20           120     $0.0500 
 | `--period YYYY-MM`   | Month to report (default: the current month, UTC)                     |
 | `--by-model`         | Also list the per-model roll-up rows (fleet-wide, not per key)        |
 | `--by-key`           | Break the report down per key — every key with its own per-model rows |
+| `--by-provider`      | Break every model row down by the providers that served it            |
 | `--json`             | Print the raw snapshot instead of the table                           |
 | `--url URL`          | Read `GET /api/usage` of a running server instead of Redis            |
 | `--api-key KEY`      | Bearer token for `--url` (only needed once auth is on)                |
@@ -288,6 +290,10 @@ everyone" but "what did *this* key spend, and on what". Every key gets its total
 per-model rows, read from the per-(key, model) buckets the ledger writes beside the key and model
 buckets. A month recorded before the breakdown existed still lists its keys — with totals and no
 model rows.
+
+`--by-provider` splits each model across the `id` of the providers that served it, as the model
+config names them: the provider rows sit under the model's row and add up to it, costs included.
+A month recorded before the provider buckets existed simply shows its models without provider rows.
 
 A Redis that is not configured fails with `No Redis host for the usage ledger`; one that is
 configured but does not answer fails with `Cannot read the usage ledger at <host>:<port>/<db>: …`.

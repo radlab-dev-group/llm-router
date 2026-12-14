@@ -26,6 +26,7 @@ from llm_router_api.core.usage import (  # noqa: E402
     FIELD_MODEL_NAME,
     FIELD_OUTPUT,
     FIELD_OUTPUT_COST,
+    FIELD_PROVIDER_ID,
     FIELD_REQUESTS,
     FIELD_RESERVED,
     MICRO_UNITS,
@@ -39,6 +40,7 @@ from llm_router_api.core.usage import (  # noqa: E402
     current_period,
     key_model_bucket_key,
     model_bucket_key,
+    provider_bucket_key,
     reserve_bucket_key,
 )
 
@@ -554,6 +556,78 @@ class TestKeyModelBreakdown:
 
 
 # ---------------------------------------------------------------------------
+# The per-(model, provider) roll‑up behind ``usage show --by-provider``.
+# ---------------------------------------------------------------------------
+class TestProviderBreakdown:
+    """What each of a model's providers served — a fourth set of buckets."""
+
+    def test_record_writes_the_provider_bucket(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record(
+            "k1", "m1", 10, 5, 0.5, provider_id="host:7000", period="2026-12"
+        )
+        bucket = provider_bucket_key("m1", "host:7000", "2026-12")
+        assert bucket == "llm-router:usage:provider:m1:host_7000:2026-12"
+        data = server.hashes[bucket]
+        assert data[FIELD_PROVIDER_ID] == "host:7000"
+        assert data[FIELD_MODEL_NAME] == "m1"
+        assert data[FIELD_INPUT] == 10
+        assert data[FIELD_COST] == 500_000
+        assert server.ttl[bucket] is not None
+
+    def test_a_record_without_a_provider_writes_no_bucket(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        assert [k for k in server.hashes if ":provider:" in k] == []
+
+    def test_snapshot_attaches_the_provider_rows_to_their_model(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        ledger.record(
+            "k1", "m1", 20, 1, provider_id="host:69:7000", period="2026-12"
+        )
+        ledger.record("k1", "m2", 3, 1, period="2026-12")
+        snap = ledger.snapshot(with_providers=True, period="2026-12")
+        rows = {row["model"]: row for row in snap["by_model"]}
+        providers = rows["m1"]["by_provider"]
+        assert [p["provider_id"] for p in providers] == [
+            "host:69:7000",
+            "host:7000",
+        ]
+        assert providers[0]["total_tokens"] == 21
+        assert rows["m2"]["by_provider"] == []
+
+    def test_without_the_flag_the_rows_carry_no_providers(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        rows = ledger.snapshot(period="2026-12")["by_model"]
+        assert "by_provider" not in rows[0]
+
+    def test_the_key_list_is_not_polluted_by_the_providers(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["k1"]
+
+    def test_a_key_named_provider_is_still_a_key(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("provider", "m1", 10, 5, period="2026-12")
+        summary = ledger.clear(period="2026-12")
+        assert summary["keys"] == 1
+        assert summary["providers"] == 0
+
+    def test_clear_counts_and_deletes_the_provider_buckets(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        summary = ledger.clear(period="2026-12")
+        assert summary["providers"] == 1
+        assert not [k for k in server.hashes if ":provider:" in k]
+
+
+# ---------------------------------------------------------------------------
 # The per-direction cost split behind ``usage show``.
 # ---------------------------------------------------------------------------
 class TestCostSplit:
@@ -764,6 +838,15 @@ class TestUsageReporter:
         assert round(snap["input_cost_usd"], 8) == 0.002
         assert round(snap["output_cost_usd"], 8) == 0.004
         assert reporter.recorded is True
+
+    def test_the_provider_gets_its_roll_up(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        pricing = ProviderPricing(input_per_mtok=1.0, output_per_mtok=1.0)
+        self._reporter(metrics, ledger, pricing).record(100, 50)
+        snap = ledger.snapshot(key_id="k1", with_providers=True)
+        rows = snap["by_model"][0]["by_provider"]
+        assert [row["provider_id"] for row in rows] == ["gemma-7000"]
+        assert rows[0]["total_tokens"] == 150
 
     def test_cost_metric_carries_provider_id(self):
         metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)

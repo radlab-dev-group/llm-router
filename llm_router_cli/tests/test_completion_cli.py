@@ -265,6 +265,7 @@ def test_command_tree_matches_registered_commands():
     assert "--key-id" in tree["usage"]["subs"]["show"]["options"]
     assert "--by-model" in tree["usage"]["subs"]["show"]["options"]
     assert "--by-key" in tree["usage"]["subs"]["show"]["options"]
+    assert "--by-provider" in tree["usage"]["subs"]["show"]["options"]
     assert "--all-periods" in tree["usage"]["subs"]["clear"]["options"]
     assert "--instance" in tree["server"]["subs"]["status"]["options"]
     assert "-i" in tree["server"]["subs"]["status"]["options"]

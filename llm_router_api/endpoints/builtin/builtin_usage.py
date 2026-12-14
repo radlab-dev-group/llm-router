@@ -57,17 +57,23 @@ class Usage(EndpointWithHttpRequestI):
         and its own per‑model breakdown rows (``usage show --by-key``).  Opt‑in
         because the breakdown is a second scan of the ledger, and the common
         view is the caller's own report.
+    ``by_provider``
+        ``true`` / ``1`` to attach the per‑provider rows to every ``by_model``
+        row: what each of the model's providers served, under the ids the
+        model config names them by (``usage show --by-provider``).  Opt‑in for
+        the same reason as ``by_key``.
 
     Attributes:
         REQUIRED_ARGS (list): Empty list – no required arguments.
-        OPTIONAL_ARGS (list): ``key_id``, ``period``, ``by_model``, ``by_key``.
+        OPTIONAL_ARGS (list): ``key_id``, ``period``, ``by_model``, ``by_key``,
+        ``by_provider``.
         SYSTEM_PROMPT_NAME (dict): Not set - as None
     """
 
     EP_DONT_NEED_GUARDRAIL_AND_MASKING = True
 
     REQUIRED_ARGS: List[str] = []
-    OPTIONAL_ARGS = ["key_id", "period", "by_model", "by_key"]
+    OPTIONAL_ARGS = ["key_id", "period", "by_model", "by_key", "by_provider"]
     #: This endpoint answers from the ledger; it has no prompt of its own.
     SYSTEM_PROMPT_NAME: Any = None
 
@@ -129,7 +135,7 @@ class Usage(EndpointWithHttpRequestI):
         ----------
         params : Optional[Dict[str, Any]]
             Query parameters of the request (``key_id``, ``period``,
-            ``by_model``, ``by_key``); all optional.
+            ``by_model``, ``by_key``, ``by_provider``); all optional.
 
         Returns
         -------
@@ -137,7 +143,8 @@ class Usage(EndpointWithHttpRequestI):
             ``{"status": True, "body": {...}}`` with the totals, the cost, the
             budget of the calling key (when its policy declares one) and the
             per‑model roll‑up — plus, when ``by_key`` is on, the per‑key
-            breakdown in ``body["keys"]``.
+            breakdown in ``body["keys"]``, and when ``by_provider`` is on, the
+            providers' rows under every ``by_model`` row.
         """
         from flask import g, has_request_context
 
@@ -164,9 +171,18 @@ class Usage(EndpointWithHttpRequestI):
             "yes",
             "t",
         )
+        by_provider = str(params.get("by_provider", "false")).strip().lower() in (
+            "true",
+            "1",
+            "yes",
+            "t",
+        )
         period = str(params.get("period") or "").strip() or None
         snapshot = ledger.snapshot(
-            key_id=key_id, period=period, with_models=with_models
+            key_id=key_id,
+            period=period,
+            with_models=with_models,
+            with_providers=by_provider,
         )
 
         body: Dict[str, Any] = {

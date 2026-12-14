@@ -64,6 +64,8 @@ Everything else below needs a key once auth is on; the permission in brackets co
   `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.  The cost fields carry the
   per-direction split the provider's `pricing` block is set in.
   `?by_key=true` adds a `keys` array: every key with its totals and its own per‑model rows.
+  `?by_provider=true` attaches the providers' rows to every `by_model` row: what each of the
+  model's providers served.
   The same ledger is what `llm-router usage show` reads and `budget_monthly_tokens` is enforced
   against (see [AUTHENTICATION.md](../docs/AUTHENTICATION.md)).
 - **DELETE** `/api/usage` – Deletes the ledger buckets of one period (`?period=YYYY-MM`, the current

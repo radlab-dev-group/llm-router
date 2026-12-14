@@ -20,11 +20,13 @@ The ledger window is part of the key name (``…:{key_id}:{YYYY-MM}``), so a
 month rolls over by itself — no reset job, and the counters of an old period
 expire on ``LLM_ROUTER_USAGE_RETENTION_DAYS``.
 
-Four kinds of buckets live under the prefix, and every record writes three of
-them: the key's own bucket (``llm-router:usage:{key_id}:{YYYY-MM}``), the
-model's fleet‑wide roll‑up (``…:model:{slug}:{YYYY-MM}``) and the key's
-breakdown for that model (``…:keymodel:{key_id}:{slug}:{YYYY-MM}``); the
-fourth kind holds the in‑flight budget reservations.  ``snapshot`` answers
+Five kinds of buckets live under the prefix, and every record writes three of
+them — four when the answering provider is known: the key's own bucket
+(``llm-router:usage:{key_id}:{YYYY-MM}``), the model's fleet‑wide roll‑up
+(``…:model:{slug}:{YYYY-MM}``), the key's breakdown for that model
+(``…:keymodel:{key_id}:{slug}:{YYYY-MM}``) and the model's roll‑up for the
+provider that answered (``…:provider:{slug}:{provider_slug}:{YYYY-MM}``);
+the fifth kind holds the in‑flight budget reservations.  ``snapshot`` answers
 *what has this key spent*, ``keys_snapshot`` answers *what has each key spent,
 on what*, and ``clear`` deletes the buckets of one period — or of every period
 — and reports what went with them.
@@ -76,6 +78,17 @@ FIELD_OUTPUT_COST = "output_cost_micro"
 #: numbers instead of being guessed out of the key.
 FIELD_MODEL_NAME = "model_name"
 
+#: Hash field of a **provider** roll‑up bucket: the provider's id, as the
+#: model config names it (e.g. ``qwen3.4:35b‑a3b‑…‑70:7000``).  The bucket
+#: key carries its slug, and a slug cannot be read back — the id travels
+#: with the numbers, the same way the model's name does.
+FIELD_PROVIDER_ID = "provider_id"
+
+#: The fields whose value is text, not a counter: a roll‑up's model name and
+#: a provider roll‑up's provider id.  Everything else is counted, and read
+#: back as an int.
+_TEXT_FIELDS = (FIELD_MODEL_NAME, FIELD_PROVIDER_ID)
+
 #: Prefix of the **reservation** buckets — the holds of the requests that are
 #: in flight, kept apart from the settled history on purpose.  A hold is not
 #: usage: it has to disappear when the answer settles, and a worker that dies
@@ -95,6 +108,14 @@ FIELD_RESERVED = "reserved_tokens"
 #: breakdown existed simply have no rows, and the per‑key view degrades to the
 #: key's totals instead of failing.
 KEYMODEL_KEY_PREFIX = "llm-router:usage:keymodel"
+
+#: Prefix of the per‑(model, provider) roll‑up buckets — what one of a
+#: model's providers served.  The model roll‑up answers "what has this model
+#: cost the fleet"; these split that answer across the ``id`` of the
+#: providers that served it, as the model config names them.  Both the
+#: model and the provider slug are colon‑free, so the two can be told
+#: apart with one split.
+PROVIDER_KEY_PREFIX = "llm-router:usage:provider"
 
 #: How long an unsettled hold survives.  Long enough that a slow stream is not
 #: released from under itself, short enough that a crashed worker stops
@@ -347,6 +368,34 @@ def key_model_bucket_key(
     )
 
 
+def provider_bucket_key(
+    model_name: str, provider_id: str, period: Optional[str] = None
+) -> str:
+    """
+    Return the Redis key of one model's roll‑up for one provider.
+
+    Parameters
+    ----------
+    model_name : str
+        Model the provider belongs to; the bucket carries its slug, and the
+        name beside the numbers exactly like a model roll‑up does.
+    provider_id : str
+        The answering provider's id, as the config names it.
+    period : Optional[str]
+        ``YYYY-MM``; the current period when omitted.
+
+    Returns
+    -------
+    str
+        Full Redis key, e.g.
+        ``"llm-router:usage:provider:qwen_Qwen4:qwen3.4_host_7000:2026-12"``.
+    """
+    return (
+        f"{PROVIDER_KEY_PREFIX}:{_model_slug(model_name)}:"
+        f"{_model_slug(provider_id)}:{period or current_period()}"
+    )
+
+
 def reserve_bucket_key(key_id: str, period: Optional[str] = None) -> str:
     """
     Return the Redis key that holds one key's in‑flight budget reservations.
@@ -512,11 +561,13 @@ class TokenUsageLedger:
         cost_usd: float = 0.0,
         input_cost_usd: float = 0.0,
         output_cost_usd: float = 0.0,
+        provider_id: str = "",
         period: Optional[str] = None,
     ) -> None:
         """
-        Add one response to the key's bucket, to the model's roll‑up and to
-        the key's per‑model breakdown for that model.
+        Add one response to the key's bucket, to the model's roll‑up, to the
+        key's per‑model breakdown for that model and — when the answering
+        provider is known — to the model's roll‑up for that provider.
 
         Parameters
         ----------
@@ -537,6 +588,10 @@ class TokenUsageLedger:
             price.  Both stay ``0.0`` when a caller knows only the total —
             the split then reads as zero, like a bucket written before the
             split existed.
+        provider_id : str
+            Id of the provider that answered, as the config names it; the
+            model's roll‑up for it is written beside the others.  Empty
+            writes no provider bucket.
         period : Optional[str]
             ``YYYY-MM``; the current period when omitted.
         """
@@ -557,43 +612,59 @@ class TokenUsageLedger:
             FIELD_OUTPUT_COST: int(round(max(0.0, output_cost_usd) * MICRO_UNITS)),
         }
 
-        buckets: List[Tuple[str, str]] = [
-            (bucket_key(key_id or ANONYMOUS_KEY_ID, label), "")
+        buckets: List[Tuple[str, str, str]] = [
+            (bucket_key(key_id or ANONYMOUS_KEY_ID, label), "", "")
         ]
         if model_name:
-            buckets.append((model_bucket_key(model_name, label), model_name))
+            buckets.append((model_bucket_key(model_name, label), model_name, ""))
             buckets.append(
                 (
                     key_model_bucket_key(
                         key_id or ANONYMOUS_KEY_ID, model_name, label
                     ),
                     model_name,
+                    "",
                 )
             )
+            if provider_id:
+                buckets.append(
+                    (
+                        provider_bucket_key(model_name, provider_id, label),
+                        model_name,
+                        provider_id,
+                    )
+                )
 
         if self._record_redis(buckets, increments):
             return
-        for bucket, name in buckets:
-            self._record_memory(bucket, increments, model_name=name)
+        for bucket, name, provider in buckets:
+            self._record_memory(
+                bucket, increments, model_name=name, provider_id=provider
+            )
 
     def _record_redis(
-        self, buckets: List[Tuple[str, str]], increments: Dict[str, int]
+        self,
+        buckets: List[Tuple[str, str, str]],
+        increments: Dict[str, int],
     ) -> bool:
         """
         Write the increments to Redis; return ``False`` to fall back.
 
         Each bucket comes with the name it belongs to — empty for a key's own
-        bucket, the model's name for a roll‑up, whose key only carries the slug.
+        bucket, the model's name for a roll‑up, whose key only carries the
+        slug — and, for a provider roll‑up, the provider's id.
         """
         if self._redis is None:
             return False
         try:
             pipe = self._redis.pipeline()
-            for bucket, name in buckets:
+            for bucket, name, provider in buckets:
                 for field, value in increments.items():
                     pipe.hincrby(bucket, field, value)
                 if name:
                     pipe.hset(bucket, FIELD_MODEL_NAME, name)
+                if provider:
+                    pipe.hset(bucket, FIELD_PROVIDER_ID, provider)
                 pipe.expire(bucket, self._retention_seconds)
             pipe.execute()
             return True
@@ -603,15 +674,20 @@ class TokenUsageLedger:
             return False
 
     def _record_memory(
-        self, bucket: str, increments: Dict[str, int], model_name: str = ""
+        self,
+        bucket: str,
+        increments: Dict[str, int],
+        model_name: str = "",
+        provider_id: str = "",
     ) -> None:
         """
         Add the increments to the in‑memory ledger, and the name of a
-        roll‑up's model beside them.
+        roll‑up's model — and, for a provider roll‑up, the provider's id —
+        beside them.
 
-        The store holds ``Any`` rather than ``int`` because of that name: the
-        counters are ints, and the one field that is not a counter is text —
-        which is also how ``_read_bucket`` reads a bucket back.
+        The store holds ``Any`` rather than ``int`` because of those names:
+        the counters are ints, and the fields that are not counters are
+        text — which is also how ``_read_bucket`` reads a bucket back.
         """
         with self._lock:
             entry = self._memory.setdefault(bucket, {})
@@ -619,6 +695,8 @@ class TokenUsageLedger:
                 entry[field] = entry.get(field, 0) + value
             if model_name:
                 entry[FIELD_MODEL_NAME] = model_name
+            if provider_id:
+                entry[FIELD_PROVIDER_ID] = provider_id
 
     # ------------------------------------------------------------------ #
     # Read
@@ -682,6 +760,7 @@ class TokenUsageLedger:
         key_id: Optional[str] = None,
         period: Optional[str] = None,
         with_models: bool = True,
+        with_providers: bool = False,
     ) -> Dict[str, Any]:
         """
         Return the usage of one key — or of every key — for one period.
@@ -694,6 +773,11 @@ class TokenUsageLedger:
             ``YYYY-MM``; the current period when omitted.
         with_models : bool
             Also read the fleet‑wide per‑model roll‑ups.
+        with_providers : bool
+            Also read the per‑(model, provider) roll‑ups and attach them to
+            the ``by_model`` rows as ``by_provider`` — the providers a model
+            was served by, and what each of them served.  A model recorded
+            before the provider buckets existed carries an empty list.
 
         Returns
         -------
@@ -701,7 +785,8 @@ class TokenUsageLedger:
             ``{"period", "key_id", "requests", "input_tokens",
             "output_tokens", "total_tokens", "input_cost_usd",
             "output_cost_usd", "cost_usd", "backend"}``, plus ``"by_model"``
-            when *with_models*.
+            when *with_models* — each row carrying ``"by_provider"`` when
+            *with_providers*.
         """
         label = period or current_period()
         keys: List[str] = [key_id] if key_id else self._list_key_ids(label)
@@ -733,6 +818,10 @@ class TokenUsageLedger:
         }
         if with_models:
             result["by_model"] = self._model_rows(label)
+            if with_providers:
+                grouped = self._provider_rows(label)
+                for row in result["by_model"]:
+                    row["by_provider"] = grouped.get(_model_slug(row["model"]), [])
         return result
 
     def _model_rows(self, label: str) -> List[Dict[str, Any]]:
@@ -879,6 +968,53 @@ class TokenUsageLedger:
             rows.sort(key=lambda row: (-row["total_tokens"], row["model"]))
         return grouped
 
+    def _provider_rows(self, label: str) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Return the per‑(model, provider) roll‑ups recorded in *label*.
+
+        Grouped by the model's slug, the way ``by_provider`` hangs off a
+        roll‑up row.  The bucket key carries both slugs and the period, and
+        a slug is colon‑free, so the two are read back with one right‑
+        anchored split; the provider's id travels in the bucket as text,
+        because the slug it came from cannot be read back.
+        """
+        prefix = f"{PROVIDER_KEY_PREFIX}:"
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for bucket in self._scan(f"{prefix}*:{label}"):
+            if not bucket.startswith(prefix):
+                continue
+            rest = bucket[len(prefix) :].rsplit(f":{label}", 1)[0]
+            model_slug, _, provider_slug = rest.rpartition(":")
+            if not model_slug or not provider_slug:
+                continue
+            data = self._read_bucket(bucket)
+            if not data:
+                continue
+            prompt = int(data.get(FIELD_INPUT) or 0)
+            completion = int(data.get(FIELD_OUTPUT) or 0)
+            grouped.setdefault(model_slug, []).append(
+                {
+                    "model": str(data.get(FIELD_MODEL_NAME) or model_slug),
+                    "provider_id": str(data.get(FIELD_PROVIDER_ID) or provider_slug),
+                    "requests": int(data.get(FIELD_REQUESTS) or 0),
+                    "input_tokens": prompt,
+                    "output_tokens": completion,
+                    "total_tokens": prompt + completion,
+                    "input_cost_usd": round(
+                        int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "output_cost_usd": round(
+                        int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "cost_usd": round(
+                        int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                }
+            )
+        for rows in grouped.values():
+            rows.sort(key=lambda row: (-row["total_tokens"], row["provider_id"]))
+        return grouped
+
     def _scan(self, pattern: str) -> List[str]:
         """
         Return the decoded keys matching *pattern*.
@@ -927,9 +1063,9 @@ class TokenUsageLedger:
         """
         Read one bucket, from Redis first and memory as the fallback.
 
-        Counters come back as ints; the one field that is not a counter — the
-        name of a roll‑up bucket's model — comes back as the text it was
-        written as.
+        Counters come back as ints; the fields that are not counters — a
+        roll‑up bucket's model name, a provider roll‑up's provider id — come
+        back as the text they were written as.
         """
         if self._redis is not None and not self._redis_broken:
             try:
@@ -940,7 +1076,7 @@ class TokenUsageLedger:
                         name = _decode(field)
                         data[name] = (
                             str(_decode(value))
-                            if name == FIELD_MODEL_NAME
+                            if name in _TEXT_FIELDS
                             else int(value or 0)
                         )
                     return data
@@ -988,7 +1124,7 @@ class TokenUsageLedger:
         -------
         Dict[str, Any]
             ``{"period", "all_periods", "backend", "buckets", "keys",
-            "models", "key_models", "reservations", "tokens",
+            "models", "key_models", "providers", "reservations", "tokens",
             "reserved_tokens", "cost_usd"}`` — what was deleted, counted by
             bucket kind, and what it had added up to.
         """
@@ -1005,6 +1141,7 @@ class TokenUsageLedger:
             "keys": 0,
             "models": 0,
             "key_models": 0,
+            "providers": 0,
             "reservations": 0,
             "tokens": 0,
             "reserved_tokens": 0,
@@ -1024,6 +1161,8 @@ class TokenUsageLedger:
                 summary["models"] += 1
             elif kind == "keymodel":
                 summary["key_models"] += 1
+            elif kind == "provider":
+                summary["providers"] += 1
             elif kind == "reservation":
                 summary["reservations"] += 1
                 summary["reserved_tokens"] += int(data.get(FIELD_RESERVED) or 0)
@@ -1238,13 +1377,15 @@ def _memory_match(key: str, pattern: str) -> bool:
 
 def _classify_usage_bucket(key: str) -> str:
     """
-    Return the kind of one ledger bucket: key, model, keymodel, reservation.
+    Return the kind of one ledger bucket: key, model, keymodel, provider or
+    reservation.
 
     The kinds are told apart by the prefix segment **and** the depth of the
-    key, because a key may be named ``model`` or ``res``: ``usage:res:2026-12``
-    (four parts) is a key's bucket, while ``usage:res:key:2026-12`` (five) is a
-    reservation — a hold bucket always carries its key id after the prefix, and
-    a roll‑up always carries a non‑empty slug.
+    key, because a key may be named ``model``, ``res`` or ``provider``:
+    ``usage:res:2026-12`` (four parts) is a key's bucket, while
+    ``usage:res:key:2026-12`` (five) is a reservation — a hold bucket always
+    carries its key id after the prefix, and a roll‑up always carries a
+    non‑empty slug.
     """
     parts = key.split(":")
     if len(parts) < 4 or parts[0] != "llm-router" or parts[1] != "usage":
@@ -1256,6 +1397,8 @@ def _classify_usage_bucket(key: str) -> str:
         return "model" if len(parts) >= 5 else "key"
     if kind == "keymodel":
         return "keymodel" if len(parts) >= 6 else "key"
+    if kind == "provider":
+        return "provider" if len(parts) >= 6 else "key"
     return "key"
 
 
@@ -1391,6 +1534,7 @@ class UsageReporter:
             cost_usd=cost_usd,
             input_cost_usd=input_cost,
             output_cost_usd=output_cost,
+            provider_id=provider_id,
         )
         self.recorded = True
 

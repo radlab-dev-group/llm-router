@@ -49,6 +49,7 @@ def _ledger() -> TokenUsageLedger:
         0.25,
         input_cost_usd=0.05,
         output_cost_usd=0.20,
+        provider_id="gemma-7000",
         period=PERIOD,
     )
     ledger.record(
@@ -59,9 +60,18 @@ def _ledger() -> TokenUsageLedger:
         8.25,
         input_cost_usd=0.75,
         output_cost_usd=7.50,
+        provider_id="opus-7000",
         period=PERIOD,
     )
-    ledger.record("k2", "google/gemma-3", 7, 3, 0.0, period=PERIOD)
+    ledger.record(
+        "k2",
+        "google/gemma-3",
+        7,
+        3,
+        0.0,
+        provider_id="gemma-69:7000",
+        period=PERIOD,
+    )
     return ledger
 
 
@@ -322,6 +332,37 @@ class TestByKey:
         assert body["keys"] == []
 
 
+class TestByProvider:
+    """The providers' rows under the model roll-up."""
+
+    def test_the_rows_are_absent_by_default(self, monkeypatch):
+        body = _report(monkeypatch=monkeypatch)
+        assert "by_provider" not in body["by_model"][0]
+
+    def test_false_keeps_them_absent(self, monkeypatch):
+        body = _report({"by_provider": "false"}, monkeypatch=monkeypatch)
+        assert "by_provider" not in body["by_model"][0]
+
+    def test_true_attaches_the_provider_rows(self, monkeypatch):
+        body = _report({"by_provider": "true"}, monkeypatch=monkeypatch)
+        rows = {row["model"]: row for row in body["by_model"]}
+        opus = rows["claude-4-opus"]["by_provider"]
+        assert [row["provider_id"] for row in opus] == ["opus-7000"]
+        assert opus[0]["total_tokens"] == 350
+        gemma = rows["google/gemma-3"]["by_provider"]
+        assert [row["provider_id"] for row in gemma] == [
+            "gemma-7000",
+            "gemma-69:7000",
+        ]
+
+    def test_by_key_and_by_provider_together(self, monkeypatch):
+        body = _report(
+            {"by_key": "true", "by_provider": "true"}, monkeypatch=monkeypatch
+        )
+        assert body["keys"]
+        assert "by_provider" in body["by_model"][0]
+
+
 class TestBudget:
     """The budget block, carried by the caller's own view only."""
 
@@ -456,6 +497,7 @@ class TestRegistration:
             "period",
             "by_model",
             "by_key",
+            "by_provider",
         ]
         assert endpoint.SYSTEM_PROMPT_NAME is None
 
@@ -540,7 +582,7 @@ class TestRoutePairing:
         assert cleared.status_code == 200
         body = cleared.get_json()["body"]
         assert body["period"] == PERIOD
-        assert body["buckets"] == 7  # 2 keys + 2 models + 3 breakdowns
+        assert body["buckets"] == 10  # 2 keys + 2 models + 3 breakdowns + 3 providers
 
         after = client.get(f"{DEFAULT_API_PREFIX}/usage?period={PERIOD}")
         assert after.get_json()["body"]["total_tokens"] == 0

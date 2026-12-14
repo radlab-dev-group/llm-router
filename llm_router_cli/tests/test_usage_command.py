@@ -46,15 +46,29 @@ class FakeLedger:
         key_id: Optional[str] = None,
         period: Optional[str] = None,
         with_models: bool = True,
+        with_providers: bool = False,
     ) -> Dict[str, Any]:
         self.calls.append(
-            {"key_id": key_id, "period": period, "with_models": with_models}
+            {
+                "key_id": key_id,
+                "period": period,
+                "with_models": with_models,
+                "with_providers": with_providers,
+            }
         )
         if self._broken:
             raise ConnectionError("Connection refused")
         if self._snapshot is not None:
             return dict(self._snapshot)
-        return {
+        return self._report_body(key_id, period, with_providers=with_providers)
+
+    def _report_body(
+        self,
+        key_id: Optional[str],
+        period: Optional[str],
+        with_providers: bool = False,
+    ) -> Dict[str, Any]:
+        result = {
             "period": period or "2026-12",
             "key_id": key_id or "*",
             "requests": 3,
@@ -88,6 +102,21 @@ class FakeLedger:
                 },
             ],
         }
+        if with_providers:
+            result["by_model"][0]["by_provider"] = [
+                {
+                    "model": "claude-4-opus",
+                    "provider_id": "opus-7000",
+                    "requests": 1,
+                    "input_tokens": 320,
+                    "output_tokens": 30,
+                    "total_tokens": 350,
+                    "input_cost_usd": 0.24,
+                    "output_cost_usd": 8.01,
+                    "cost_usd": 8.25,
+                }
+            ]
+        return result
 
     def keys_snapshot(
         self,
@@ -163,6 +192,7 @@ class FakeLedger:
             "keys": 2,
             "models": 2,
             "key_models": 1,
+            "providers": 2,
             "reservations": 0,
             "tokens": 470,
             "reserved_tokens": 0,
@@ -345,7 +375,12 @@ def test_json_of_a_single_key(capsys, ledger):
 def test_period_and_key_are_passed_on(capsys, ledger):
     UsageCommand.run(["show", "--key-id", "k1", "--period", "2026-11"])
     assert ledger.calls == [
-        {"key_id": "k1", "period": "2026-11", "with_models": False}
+        {
+            "key_id": "k1",
+            "period": "2026-11",
+            "with_models": False,
+            "with_providers": False,
+        }
     ]
 
 
@@ -776,6 +811,70 @@ def test_by_key_json_through_the_server_keeps_the_body(capsys, monkeypatch):
     assert payload["keys"] == [{"key_id": "k1", "by_model": []}]
 
 
+# ---- by-provider ------------------------------------------------------------
+
+
+def test_help_lists_by_provider(capsys):
+    assert UsageCommand.run(["show", "--help"]) == 0
+    assert "--by-provider" in capsys.readouterr().out
+
+
+def test_provider_rows_are_absent_by_default(capsys, ledger):
+    UsageCommand.run(["show"])
+    out = capsys.readouterr().out
+    assert "opus-7000" not in out
+
+
+def test_by_provider_nests_the_provider_rows(capsys, ledger):
+    assert UsageCommand.run(["show", "--by-provider"]) == 0
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    model_line = next(ln for ln in lines if "claude-4-opus" in ln)
+    provider_line = next(ln for ln in lines if "opus-7000" in ln)
+    assert provider_line.startswith("  opus-7000")
+    assert model_line.split() == [
+        "claude-4-opus",
+        "1",
+        "320",
+        "30",
+        "350",
+        "$0.2400",
+        "$8.0100",
+        "$8.2500",
+    ]
+    assert provider_line.split() == [
+        "opus-7000",
+        "1",
+        "320",
+        "30",
+        "350",
+        "$0.2400",
+        "$8.0100",
+        "$8.2500",
+    ]
+
+
+def test_by_provider_turns_the_roll_up_on(capsys, ledger):
+    UsageCommand.run(["show", "--by-provider"])
+    assert ledger.calls[0]["with_models"] is True
+    assert ledger.calls[0]["with_providers"] is True
+
+
+def test_by_provider_json_carries_the_rows(capsys, ledger):
+    UsageCommand.run(["show", "--by-provider", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+    rows = payload["by_model"][0]["by_provider"]
+    assert [row["provider_id"] for row in rows] == ["opus-7000"]
+
+
+def test_by_provider_through_the_server(capsys, monkeypatch):
+    capture: Dict[str, Any] = {}
+    _serve(monkeypatch, response=_FakeResponse(payload=_report()), capture=capture)
+    assert UsageCommand.run(["show", "--url", "x", "--by-provider"]) == 0
+    assert capture["params"]["by_model"] == "true"
+    assert capture["params"]["by_provider"] == "true"
+
+
 # ---- clear: registration ----------------------------------------------------
 
 
@@ -820,6 +919,7 @@ def test_clear_reports_what_was_deleted(capsys, ledger):
     assert f"period {PERIOD}" in out
     assert "backend redis" in out
     assert "tokens freed" in out
+    assert "provider roll-ups" in out
     assert "470" in out
     assert "$8.5000" in out
     assert ledger.clear_calls == [{"period": PERIOD, "all_periods": False}]

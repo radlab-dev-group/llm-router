@@ -26,6 +26,7 @@ Usage::
     llm-router usage show          # token usage & cost per key (reads Redis)
     llm-router usage show --by-model --period 2026-11
     llm-router usage show --by-key             # every key, per-model rows
+    llm-router usage show --by-provider        # every model, per provider
     llm-router usage clear                     # delete the ledger's buckets
     llm-router usage clear --all-periods -y    # every month, no prompt
     llm-router completion bash     # tab-completion script (eval into ~/.bashrc)

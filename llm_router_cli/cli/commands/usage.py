@@ -4,12 +4,17 @@
     llm-router usage show                      # this month, every key
     llm-router usage show --key-id key-abc     # one key
     llm-router usage show --by-key             # every key, per‑model rows
+    llm-router usage show --by-provider        # every model, per provider
     llm-router usage show --period 2026-11     # a month that already closed
     llm-router usage show --by-model --json    # machine‑readable
     llm-router usage show --url localhost:8080 # through a running server
     llm-router usage clear                     # delete this month's buckets
     llm-router usage clear --all-periods -y    # delete every month, no prompt
     llm-router usage clear --url localhost:8080 # through a running server
+
+``--by-provider`` splits every model's row across the providers that served
+it — the ids of the model config — and the provider rows sit under the
+model's row and add up to it.
 
 The ledger is the same one the router writes to (``llm-router:usage:*``), so
 the numbers match ``GET /api/usage`` and the ``budget_monthly_tokens`` gate.
@@ -109,14 +114,39 @@ class UsageCommand(BaseCommand):
         return "\n".join(lines)
 
     @classmethod
+    def _model_cells(cls, row: Dict[str, Any]) -> List[str]:
+        """Return one usage row's cells: requests, the token split, the costs."""
+        return [
+            cls._human_int(row.get("requests")),
+            cls._human_int(row.get("input_tokens")),
+            cls._human_int(row.get("output_tokens")),
+            cls._human_int(row.get("total_tokens")),
+            cls._money(row.get("input_cost_usd")),
+            cls._money(row.get("output_cost_usd")),
+            cls._money(row.get("cost_usd")),
+        ]
+
+    @classmethod
     def _model_table(cls, rows: Sequence[Dict[str, Any]]) -> str:
         """
         Render per‑model rows with the columns the summary table has.
 
-        The roll‑up used to carry only the summed tokens, which left
-        the split invisible — and with it any way to check a cost
-        priced per direction against the tokens of each direction.
+        A row that carries ``by_provider`` is followed by the rows of its
+        providers — the provider's id in the model's column, indented — so
+        the model's totals sit above the providers they split across.  The
+        provider rows carry the same cells, which is what makes the split
+        checkable: they add up to the model's row.
         """
+        table: List[List[str]] = []
+        for row in rows:
+            table.append([row.get("model", "?"), *cls._model_cells(row)])
+            for provider in row.get("by_provider") or []:
+                table.append(
+                    [
+                        f"  {provider.get('provider_id') or '?'}",
+                        *cls._model_cells(provider),
+                    ]
+                )
         return cls._render_table(
             [
                 "model",
@@ -128,19 +158,7 @@ class UsageCommand(BaseCommand):
                 "output cost",
                 "cost",
             ],
-            [
-                [
-                    row.get("model", "?"),
-                    cls._human_int(row.get("requests")),
-                    cls._human_int(row.get("input_tokens")),
-                    cls._human_int(row.get("output_tokens")),
-                    cls._human_int(row.get("total_tokens")),
-                    cls._money(row.get("input_cost_usd")),
-                    cls._money(row.get("output_cost_usd")),
-                    cls._money(row.get("cost_usd")),
-                ]
-                for row in rows
-            ],
+            table,
             aligns=("l", "r", "r", "r", "r", "r", "r", "r"),
         )
 
@@ -236,6 +254,11 @@ class UsageCommand(BaseCommand):
             action="store_true",
             help="Break the report down per key — every key with its own "
             "per-model rows",
+        )
+        show.add_argument(
+            "--by-provider",
+            action="store_true",
+            help="Break every model row down by the providers that served it",
         )
         show.add_argument(
             "--json",
@@ -423,11 +446,13 @@ class UsageCommand(BaseCommand):
         if getattr(args, "url", None):
             return cls._fetch_via_server(args), True, None
         ledger = cls._make_ledger(args)
+        by_provider = bool(getattr(args, "by_provider", False))
         return (
             ledger.snapshot(
                 key_id=getattr(args, "key_id", None),
                 period=getattr(args, "period", None),
-                with_models=bool(args.by_model),
+                with_models=bool(args.by_model) or by_provider,
+                with_providers=by_provider,
             ),
             False,
             ledger,
@@ -496,9 +521,14 @@ class UsageCommand(BaseCommand):
 
         url, endpoint = cls._server_target(args)
 
-        params: Dict[str, Any] = {"by_model": "true" if args.by_model else "false"}
+        by_provider = bool(getattr(args, "by_provider", False))
+        params: Dict[str, Any] = {
+            "by_model": "true" if args.by_model or by_provider else "false"
+        }
         if getattr(args, "by_key", False):
             params["by_key"] = "true"
+        if by_provider:
+            params["by_provider"] = "true"
         if getattr(args, "key_id", None):
             params["key_id"] = args.key_id
         if getattr(args, "period", None):
@@ -804,6 +834,7 @@ class UsageCommand(BaseCommand):
             ["key buckets", cls._human_int(summary.get("keys"))],
             ["model roll-ups", cls._human_int(summary.get("models"))],
             ["per-key model buckets", cls._human_int(summary.get("key_models"))],
+            ["provider roll-ups", cls._human_int(summary.get("providers"))],
             ["reservation buckets", cls._human_int(summary.get("reservations"))],
             ["tokens freed", cls._human_int(summary.get("tokens"))],
             ["holds released", cls._human_int(summary.get("reserved_tokens"))],
