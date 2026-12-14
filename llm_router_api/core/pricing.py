@@ -39,6 +39,14 @@ Three states matter and ``0.0`` is deliberately *not* one of them:
   hardware you already pay for): a ``0.0`` cost is an answer, not a gap;
 * **half present** — only one direction priced: the other contributes
   nothing and the estimate is simply low.
+
+A block may carry a third price, ``cache``: what an input token served from
+the provider's prefix cache costs per 1M.  Vendors that cache a repeated
+prompt price the cached part lower — Anthropic at a tenth of the input
+price, the OpenAI‑shaped APIs at half or less — and the tap reports how
+much of a prompt was cached, so the two parts can be priced at their own
+rates.  A block without ``cache`` prices cached tokens at the input price:
+the key only ever lowers an estimate, never raises it.
 """
 
 from __future__ import annotations
@@ -55,6 +63,9 @@ PRICING_KEY = "pricing"
 #: Field names inside the pricing block.
 INPUT_KEY = "input"
 OUTPUT_KEY = "output"
+#: Price of an input token served from the provider's prefix cache.  Optional:
+#: without it the cached tokens are priced at :data:`INPUT_KEY`.
+CACHE_KEY = "cache"
 CURRENCY_KEY = "currency"
 
 #: Currency assumed when the block does not name one.  Cost is accumulated in
@@ -80,7 +91,8 @@ def _coerce_price(value: Any, field: str, provider_id: str) -> Optional[float]:
     value : Any
         Raw value from the configuration.
     field : str
-        Field name, used in the warning (``"input"`` / ``"output"``).
+        Field name, used in the warning (``"input"`` / ``"output"`` /
+        ``"cache"``).
     provider_id : str
         Provider identifier, used in the warning.
 
@@ -131,12 +143,17 @@ class ProviderPricing:
         USD per 1M prompt tokens; ``None`` when input is not priced.
     output_per_mtok : Optional[float]
         USD per 1M completion tokens; ``None`` when output is not priced.
+    cache_per_mtok : Optional[float]
+        USD per 1M prompt tokens served from the provider's prefix cache;
+        ``None`` when the block does not price them, and they are then
+        priced at :attr:`input_per_mtok`.
     currency : str
-        Currency of both prices (``"USD"`` unless the block says otherwise).
+        Currency of the prices (``"USD"`` unless the block says otherwise).
     """
 
     input_per_mtok: Optional[float] = None
     output_per_mtok: Optional[float] = None
+    cache_per_mtok: Optional[float] = None
     currency: str = DEFAULT_CURRENCY
 
     # ------------------------------------------------------------------ #
@@ -182,6 +199,9 @@ class ProviderPricing:
             ),
             output_per_mtok=_coerce_price(
                 block.get(OUTPUT_KEY), OUTPUT_KEY, provider_id
+            ),
+            cache_per_mtok=_coerce_price(
+                block.get(CACHE_KEY), CACHE_KEY, provider_id
             ),
             currency=currency or DEFAULT_CURRENCY,
         )
@@ -231,7 +251,12 @@ class ProviderPricing:
         """
         return self.input_per_mtok is not None or self.output_per_mtok is not None
 
-    def cost_usd(self, prompt_tokens: int, completion_tokens: int) -> float:
+    def cost_usd(
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cached_tokens: int = 0,
+    ) -> float:
         """
         Estimate the cost of one response.
 
@@ -241,6 +266,11 @@ class ProviderPricing:
             Prompt (input) tokens reported by the provider.
         completion_tokens : int
             Completion (output) tokens reported by the provider.
+        cached_tokens : int
+            The part of the prompt served from the provider's prefix cache —
+            a subset of *prompt_tokens*, clamped to it.  Priced at
+            :attr:`cache_per_mtok` when the block carries one, at
+            :attr:`input_per_mtok` when it does not.
 
         Returns
         -------
@@ -252,7 +282,14 @@ class ProviderPricing:
             return 0.0
         total = 0.0
         if self.input_per_mtok is not None and prompt_tokens:
-            total += prompt_tokens * self.input_per_mtok / TOKENS_PER_UNIT
+            cached = max(0, min(int(cached_tokens or 0), prompt_tokens))
+            if cached and self.cache_per_mtok is not None:
+                total += (
+                    (prompt_tokens - cached) * self.input_per_mtok / TOKENS_PER_UNIT
+                )
+                total += cached * self.cache_per_mtok / TOKENS_PER_UNIT
+            else:
+                total += prompt_tokens * self.input_per_mtok / TOKENS_PER_UNIT
         if self.output_per_mtok is not None and completion_tokens:
             total += completion_tokens * self.output_per_mtok / TOKENS_PER_UNIT
         return total
@@ -269,6 +306,8 @@ class ProviderPricing:
             data[INPUT_KEY] = self.input_per_mtok
         if self.output_per_mtok is not None:
             data[OUTPUT_KEY] = self.output_per_mtok
+        if self.cache_per_mtok is not None:
+            data[CACHE_KEY] = self.cache_per_mtok
         if self.currency != DEFAULT_CURRENCY:
             data[CURRENCY_KEY] = self.currency
         return data
