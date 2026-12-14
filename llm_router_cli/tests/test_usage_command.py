@@ -77,6 +77,7 @@ class FakeLedger:
             "output_tokens": 70,
             "total_tokens": 470,
             "input_cost_usd": 0.29,
+            "cached_cost_usd": 0.18,
             "output_cost_usd": 8.21,
             "cost_usd": 8.5,
             "backend": "redis",
@@ -89,6 +90,7 @@ class FakeLedger:
                     "output_tokens": 30,
                     "total_tokens": 350,
                     "input_cost_usd": 0.24,
+                    "cached_cost_usd": 0.18,
                     "output_cost_usd": 8.01,
                     "cost_usd": 8.25,
                 },
@@ -100,6 +102,7 @@ class FakeLedger:
                     "output_tokens": 20,
                     "total_tokens": 120,
                     "input_cost_usd": 0.05,
+                    "cached_cost_usd": 0.0,
                     "output_cost_usd": 0.20,
                     "cost_usd": 0.25,
                 },
@@ -116,6 +119,7 @@ class FakeLedger:
                     "output_tokens": 30,
                     "total_tokens": 350,
                     "input_cost_usd": 0.24,
+                    "cached_cost_usd": 0.18,
                     "output_cost_usd": 8.01,
                     "cost_usd": 8.25,
                 }
@@ -142,6 +146,7 @@ class FakeLedger:
                     "output_tokens": 70,
                     "total_tokens": 470,
                     "input_cost_usd": 0.29,
+                    "cached_cost_usd": 0.18,
                     "output_cost_usd": 8.21,
                     "cost_usd": 8.5,
                     "by_model": [
@@ -153,6 +158,7 @@ class FakeLedger:
                             "output_tokens": 30,
                             "total_tokens": 350,
                             "input_cost_usd": 0.24,
+                            "cached_cost_usd": 0.18,
                             "output_cost_usd": 8.01,
                             "cost_usd": 8.25,
                         },
@@ -164,6 +170,7 @@ class FakeLedger:
                             "output_tokens": 20,
                             "total_tokens": 120,
                             "input_cost_usd": 0.05,
+                            "cached_cost_usd": 0.0,
                             "output_cost_usd": 0.20,
                             "cost_usd": 0.25,
                         },
@@ -177,6 +184,7 @@ class FakeLedger:
                     "output_tokens": 3,
                     "total_tokens": 10,
                     "input_cost_usd": 0.0,
+                    "cached_cost_usd": 0.0,
                     "output_cost_usd": 0.0,
                     "cost_usd": 0.0,
                     "by_model": [],
@@ -272,6 +280,7 @@ def test_table_shows_the_totals(capsys, ledger):
     assert "total tokens" in out
     assert "470" in out
     assert "input cost" in out
+    assert "cached cost" in out
     assert "output cost" in out
     assert "$0.2900" in out
     assert "$8.2100" in out
@@ -303,7 +312,7 @@ def test_by_model_table(capsys, ledger):
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
     assert "input tokens  cached tokens  output tokens" in out
-    assert "total tokens  input cost  output cost" in out
+    assert "total tokens  input cost  cached cost" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
     assert row == [
         "claude-4-opus",
@@ -313,6 +322,7 @@ def test_by_model_table(capsys, ledger):
         "30",
         "350",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
         "$8.2500",
     ]
@@ -766,6 +776,7 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
         "30",
         "350",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
         "$8.2500",
     ]
@@ -850,6 +861,7 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
         "30",
         "350",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
         "$8.2500",
     ]
@@ -861,6 +873,7 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
         "30",
         "350",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
         "$8.2500",
     ]

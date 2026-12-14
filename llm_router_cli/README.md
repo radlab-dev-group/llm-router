@@ -256,14 +256,15 @@ cached tokens      120
 output tokens       70
 total tokens       470
 input cost     $0.2900
+cached cost    $0.1800
 output cost    $8.2100
 cost           $8.5000
 
 Per model:
-model           requests  input tokens  cached tokens  output tokens  total tokens  input cost  output cost     cost
---------------  --------  ------------  -------------  -------------  ------------  ----------  -----------  -------
-claude-4-opus          1           320            120             30           350     $0.2400      $8.0100  $8.2500
-google/gemma-3         2           100              0             20           120     $0.0500      $0.2000  $0.2500
+model           requests  input tokens  cached tokens  output tokens  total tokens  input cost  cached cost  output cost     cost
+--------------  --------  ------------  -------------  -------------  ------------  ----------  -----------  -----------  -------
+claude-4-opus          1           320            120             30           350     $0.2400      $0.1800      $8.0100  $8.2500
+google/gemma-3         2           100              0             20           120     $0.0500      $0.0000      $0.2000  $0.2500
 ```
 
 ### `show` — flags
@@ -289,7 +290,9 @@ has no cost to report. See
 The `cached tokens` column is the part of the input the provider's prefix cache served — a subset
 of the input tokens, not an addition to them, so the total stays input + output. The block's
 optional `cache` price is what that part is costed at; a month recorded before the field existed
-shows zeros there.
+shows zeros there. The `cached cost` column is the money half of the same split: what those cached
+tokens cost on their own, at the `cache` price — a subset of the input cost, the same way the count
+is a subset of the input tokens.
 
 `--by-key` answers the other half of the question `--by-model` asks: not "what did this model cost
 everyone" but "what did *this* key spend, and on what". Every key gets its totals and its own

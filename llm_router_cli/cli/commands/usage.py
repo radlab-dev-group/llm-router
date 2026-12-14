@@ -20,6 +20,9 @@ Every table carries a ``cached tokens`` column beside the input tokens: the
 part of the prompt the provider served from its prefix cache.  It is a
 subset of the input, not an addition to it — the total stays input + output
 — and a month recorded before the field existed simply shows zeros there.
+The ``cached cost`` column is the money half of the same split: what those
+cached tokens cost on their own, at the ``cache`` price — a subset of the
+input cost, the same way the count is a subset of the input tokens.
 
 The ledger is the same one the router writes to (``llm-router:usage:*``), so
 the numbers match ``GET /api/usage`` and the ``budget_monthly_tokens`` gate.
@@ -128,6 +131,7 @@ class UsageCommand(BaseCommand):
             cls._human_int(row.get("output_tokens")),
             cls._human_int(row.get("total_tokens")),
             cls._money(row.get("input_cost_usd")),
+            cls._money(row.get("cached_cost_usd") or 0),
             cls._money(row.get("output_cost_usd")),
             cls._money(row.get("cost_usd")),
         ]
@@ -162,11 +166,12 @@ class UsageCommand(BaseCommand):
                 "output tokens",
                 "total tokens",
                 "input cost",
+                "cached cost",
                 "output cost",
                 "cost",
             ],
             table,
-            aligns=("l", "r", "r", "r", "r", "r", "r", "r", "r"),
+            aligns=("l", "r", "r", "r", "r", "r", "r", "r", "r", "r"),
         )
 
     @staticmethod
@@ -698,6 +703,7 @@ class UsageCommand(BaseCommand):
             ["output tokens", cls._human_int(snapshot.get("output_tokens"))],
             ["total tokens", cls._human_int(snapshot.get("total_tokens"))],
             ["input cost", cls._money(snapshot.get("input_cost_usd"))],
+            ["cached cost", cls._money(snapshot.get("cached_cost_usd") or 0)],
             ["output cost", cls._money(snapshot.get("output_cost_usd"))],
             ["cost", cls._money(snapshot.get("cost_usd"))],
         ]
@@ -747,6 +753,7 @@ class UsageCommand(BaseCommand):
                             "output tokens",
                             "total tokens",
                             "input cost",
+                            "cached cost",
                             "output cost",
                             "cost",
                         ],
@@ -758,11 +765,12 @@ class UsageCommand(BaseCommand):
                                 cls._human_int(row.get("output_tokens")),
                                 cls._human_int(row.get("total_tokens")),
                                 cls._money(row.get("input_cost_usd")),
+                                cls._money(row.get("cached_cost_usd") or 0),
                                 cls._money(row.get("output_cost_usd")),
                                 cls._money(row.get("cost_usd")),
                             ]
                         ],
-                        aligns=("r",) * 8,
+                        aligns=("r",) * 9,
                     )
                 )
             )
