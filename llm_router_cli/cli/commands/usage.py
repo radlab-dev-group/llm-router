@@ -108,6 +108,38 @@ class UsageCommand(BaseCommand):
         lines = [format_row(headers), separator, *(format_row(r) for r in rows)]
         return "\n".join(lines)
 
+    @classmethod
+    def _model_table(cls, rows: Sequence[Dict[str, Any]]) -> str:
+        """
+        Render per‑model rows with the columns the summary table has.
+
+        The roll‑up used to carry only the summed tokens, which left
+        the split invisible — and with it any way to check a cost
+        priced per direction against the tokens of each direction.
+        """
+        return cls._render_table(
+            [
+                "model",
+                "requests",
+                "input tokens",
+                "output tokens",
+                "total tokens",
+                "cost",
+            ],
+            [
+                [
+                    row.get("model", "?"),
+                    cls._human_int(row.get("requests")),
+                    cls._human_int(row.get("input_tokens")),
+                    cls._human_int(row.get("output_tokens")),
+                    cls._human_int(row.get("total_tokens")),
+                    cls._money(row.get("cost_usd")),
+                ]
+                for row in rows
+            ],
+            aligns=("l", "r", "r", "r", "r", "r"),
+        )
+
     @staticmethod
     def _human_int(value: Any) -> str:
         """Return *value* with thousands separators."""
@@ -640,22 +672,7 @@ class UsageCommand(BaseCommand):
         if by_model:
             print()
             print("Per model:")
-            model_rows = [
-                [
-                    row.get("model", "?"),
-                    cls._human_int(row.get("requests")),
-                    cls._human_int(row.get("total_tokens")),
-                    cls._money(row.get("cost_usd")),
-                ]
-                for row in by_model
-            ]
-            print(
-                cls._render_table(
-                    ["model", "requests", "tokens", "cost"],
-                    model_rows,
-                    aligns=("l", "r", "r", "r"),
-                )
-            )
+            print(cls._model_table(by_model))
         elif not args.by_model and snapshot.get("backend") != "memory":
             print()
             print("Hint: --by-model adds the per-model roll-up.")
@@ -703,23 +720,7 @@ class UsageCommand(BaseCommand):
             if by_model:
                 print()
                 print("  Per model:")
-                print(
-                    cls._indent(
-                        cls._render_table(
-                            ["model", "requests", "tokens", "cost"],
-                            [
-                                [
-                                    model_row.get("model", "?"),
-                                    cls._human_int(model_row.get("requests")),
-                                    cls._human_int(model_row.get("total_tokens")),
-                                    cls._money(model_row.get("cost_usd")),
-                                ]
-                                for model_row in by_model
-                            ],
-                            aligns=("l", "r", "r", "r"),
-                        )
-                    )
-                )
+                print(cls._indent(cls._model_table(by_model)))
 
     # ------------------------------------------------------------------ #
     # clear

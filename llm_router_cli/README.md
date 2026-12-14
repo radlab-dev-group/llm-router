@@ -256,10 +256,10 @@ total tokens       470
 cost           $8.5000
 
 Per model:
-model           requests  tokens     cost
---------------  --------  ------  -------
-claude-4-opus          1     350  $8.2500
-google/gemma-3         2     120  $0.2500
+model           requests  input tokens  output tokens  total tokens     cost
+--------------  --------  ------------  -------------  ------------  -------
+claude-4-opus          1           320             30           350  $8.2500
+google/gemma-3         2           100             20           120  $0.2500
 ```
 
 ### `show` — flags

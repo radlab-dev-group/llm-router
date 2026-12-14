@@ -67,12 +67,16 @@ class FakeLedger:
                 {
                     "model": "claude-4-opus",
                     "requests": 1,
+                    "input_tokens": 320,
+                    "output_tokens": 30,
                     "total_tokens": 350,
                     "cost_usd": 8.25,
                 },
                 {
                     "model": "google_gemma-3",
                     "requests": 2,
+                    "input_tokens": 100,
+                    "output_tokens": 20,
                     "total_tokens": 120,
                     "cost_usd": 0.25,
                 },
@@ -102,12 +106,16 @@ class FakeLedger:
                         {
                             "model": "claude-4-opus",
                             "requests": 1,
+                            "input_tokens": 320,
+                            "output_tokens": 30,
                             "total_tokens": 350,
                             "cost_usd": 8.25,
                         },
                         {
                             "model": "google_gemma-3",
                             "requests": 2,
+                            "input_tokens": 100,
+                            "output_tokens": 20,
                             "total_tokens": 120,
                             "cost_usd": 0.25,
                         },
@@ -238,6 +246,9 @@ def test_by_model_table(capsys, ledger):
     assert "Per model:" in out
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
+    assert "input tokens  output tokens  total tokens" in out
+    row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
+    assert row == ["claude-4-opus", "1", "320", "30", "350", "$8.2500"]
 
 
 def test_by_model_hint_when_rows_are_absent(capsys, monkeypatch):
@@ -672,6 +683,8 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
     assert "Per model:" in out
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
+    row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
+    assert row == ["claude-4-opus", "1", "320", "30", "350", "$8.2500"]
     assert ledger.key_calls == [{"key_id": None, "period": PERIOD}]
 
 
