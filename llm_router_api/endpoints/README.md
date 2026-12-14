@@ -59,8 +59,10 @@ Everything else below needs a key once auth is on; the permission in brackets co
 - **GET** `/api/version` – Return the router version → `{"version": "<semver>", "stream": false}` (`builtin`); this is the
   path `llm_router_lib` clients call.
 - **GET** `/api/usage` – Token usage and cost of the calling key for the current month →
-  `{"status": true, "body": {"requests": …, "input_tokens": …, "output_tokens": …, "cost_usd": …,
-  "by_model": […]}}` (`builtin`); `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.
+  `{"status": true, "body": {"requests": …, "input_tokens": …, "output_tokens": …,
+  "input_cost_usd": …, "output_cost_usd": …, "cost_usd": …, "by_model": […]}}` (`builtin`);
+  `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.  The cost fields carry the
+  per-direction split the provider's `pricing` block is set in.
   `?by_key=true` adds a `keys` array: every key with its totals and its own per‑model rows.
   The same ledger is what `llm-router usage show` reads and `budget_monthly_tokens` is enforced
   against (see [AUTHENTICATION.md](../docs/AUTHENTICATION.md)).

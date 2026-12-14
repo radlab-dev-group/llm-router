@@ -22,8 +22,10 @@ from llm_router_api.core.usage import (  # noqa: E402
     ANONYMOUS_KEY_ID,
     FIELD_COST,
     FIELD_INPUT,
+    FIELD_INPUT_COST,
     FIELD_MODEL_NAME,
     FIELD_OUTPUT,
+    FIELD_OUTPUT_COST,
     FIELD_REQUESTS,
     FIELD_RESERVED,
     MICRO_UNITS,
@@ -552,6 +554,69 @@ class TestKeyModelBreakdown:
 
 
 # ---------------------------------------------------------------------------
+# The per-direction cost split behind ``usage show``.
+# ---------------------------------------------------------------------------
+class TestCostSplit:
+    """What the input and the output tokens each cost, beside the total."""
+
+    def test_record_writes_the_split_into_all_three_buckets(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record(
+            "k1",
+            "m1",
+            10,
+            5,
+            cost_usd=1.5,
+            input_cost_usd=0.5,
+            output_cost_usd=1.0,
+            period="2026-12",
+        )
+        for bucket in (
+            bucket_key("k1", "2026-12"),
+            model_bucket_key("m1", "2026-12"),
+            key_model_bucket_key("k1", "m1", "2026-12"),
+        ):
+            data = server.hashes[bucket]
+            assert data[FIELD_COST] == 1_500_000
+            assert data[FIELD_INPUT_COST] == 500_000
+            assert data[FIELD_OUTPUT_COST] == 1_000_000
+
+    def test_the_split_travels_into_every_view(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record(
+            "k1",
+            "m1",
+            10,
+            5,
+            cost_usd=1.5,
+            input_cost_usd=0.5,
+            output_cost_usd=1.0,
+            period="2026-12",
+        )
+        snap = ledger.snapshot(key_id="k1", period="2026-12")
+        assert snap["input_cost_usd"] == 0.5
+        assert snap["output_cost_usd"] == 1.0
+        assert snap["by_model"][0]["input_cost_usd"] == 0.5
+        assert snap["by_model"][0]["output_cost_usd"] == 1.0
+        row = ledger.keys_snapshot(period="2026-12")["keys"][0]
+        assert row["input_cost_usd"] == 0.5
+        assert row["output_cost_usd"] == 1.0
+        assert row["by_model"][0]["output_cost_usd"] == 1.0
+
+    def test_a_record_that_knew_only_the_total_shows_zero_split(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, 1.5, period="2026-12")
+        snap = ledger.snapshot(key_id="k1", period="2026-12")
+        assert snap["cost_usd"] == 1.5
+        assert snap["input_cost_usd"] == 0.0
+        assert snap["output_cost_usd"] == 0.0
+        assert snap["by_model"][0]["cost_usd"] == 1.5
+        assert snap["by_model"][0]["input_cost_usd"] == 0.0
+        assert snap["by_model"][0]["output_cost_usd"] == 0.0
+
+
+# ---------------------------------------------------------------------------
 # ``usage clear`` — the destructive half.
 # ---------------------------------------------------------------------------
 class TestClear:
@@ -696,6 +761,8 @@ class TestUsageReporter:
         assert ledger.used_tokens("k1") > 0
         snap = ledger.snapshot(key_id="k1")
         assert round(snap["cost_usd"], 8) == 0.006
+        assert round(snap["input_cost_usd"], 8) == 0.002
+        assert round(snap["output_cost_usd"], 8) == 0.004
         assert reporter.recorded is True
 
     def test_cost_metric_carries_provider_id(self):

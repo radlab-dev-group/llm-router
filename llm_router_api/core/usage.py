@@ -31,7 +31,10 @@ on what*, and ``clear`` deletes the buckets of one period — or of every period
 
 Costs are stored as **micro‑currency integers** (:data:`MICRO_UNITS`), because
 ``HINCRBY`` only counts integers and a float accumulated over a month of
-requests would drift.
+requests would drift.  Every bucket carries the cost of each direction beside
+the total — what the input tokens cost and what the output tokens cost —
+because a provider's ``pricing`` block is priced per direction and a total
+alone cannot be checked against it.
 """
 
 from __future__ import annotations
@@ -59,6 +62,12 @@ FIELD_REQUESTS = "requests"
 FIELD_INPUT = "input_tokens"
 FIELD_OUTPUT = "output_tokens"
 FIELD_COST = "cost_micro"
+#: The cost of each direction on its own, beside the total: a total alone
+#: cannot be checked against a price set per direction.  A bucket written
+#: before the split existed simply does not carry the two fields, and its
+#: rows read ``0.0`` for the split rather than failing.
+FIELD_INPUT_COST = "input_cost_micro"
+FIELD_OUTPUT_COST = "output_cost_micro"
 
 #: Hash field of a **model** roll‑up bucket: the name the model is
 #: known by.  The bucket's own key carries the model's slug (no ``:``,
@@ -501,6 +510,8 @@ class TokenUsageLedger:
         prompt_tokens: int,
         completion_tokens: int,
         cost_usd: float = 0.0,
+        input_cost_usd: float = 0.0,
+        output_cost_usd: float = 0.0,
         period: Optional[str] = None,
     ) -> None:
         """
@@ -519,6 +530,13 @@ class TokenUsageLedger:
             Completion tokens reported by the provider.
         cost_usd : float
             Estimated cost; ``0.0`` when the model has no price configured.
+        input_cost_usd : float
+            What the prompt tokens cost on their own, from the input price.
+        output_cost_usd : float
+            What the completion tokens cost on their own, from the output
+            price.  Both stay ``0.0`` when a caller knows only the total —
+            the split then reads as zero, like a bucket written before the
+            split existed.
         period : Optional[str]
             ``YYYY-MM``; the current period when omitted.
         """
@@ -535,6 +553,8 @@ class TokenUsageLedger:
             FIELD_INPUT: prompt_tokens,
             FIELD_OUTPUT: completion_tokens,
             FIELD_COST: int(round(max(0.0, cost_usd) * MICRO_UNITS)),
+            FIELD_INPUT_COST: int(round(max(0.0, input_cost_usd) * MICRO_UNITS)),
+            FIELD_OUTPUT_COST: int(round(max(0.0, output_cost_usd) * MICRO_UNITS)),
         }
 
         buckets: List[Tuple[str, str]] = [
@@ -679,8 +699,9 @@ class TokenUsageLedger:
         -------
         Dict[str, Any]
             ``{"period", "key_id", "requests", "input_tokens",
-            "output_tokens", "total_tokens", "cost_usd", "backend"}``, plus
-            ``"by_model"`` when *with_models*.
+            "output_tokens", "total_tokens", "input_cost_usd",
+            "output_cost_usd", "cost_usd", "backend"}``, plus ``"by_model"``
+            when *with_models*.
         """
         label = period or current_period()
         keys: List[str] = [key_id] if key_id else self._list_key_ids(label)
@@ -690,6 +711,8 @@ class TokenUsageLedger:
             FIELD_INPUT: 0,
             FIELD_OUTPUT: 0,
             FIELD_COST: 0,
+            FIELD_INPUT_COST: 0,
+            FIELD_OUTPUT_COST: 0,
         }
         for found in keys:
             data = self._read_bucket(bucket_key(found, label))
@@ -703,6 +726,8 @@ class TokenUsageLedger:
             "input_tokens": totals[FIELD_INPUT],
             "output_tokens": totals[FIELD_OUTPUT],
             "total_tokens": totals[FIELD_INPUT] + totals[FIELD_OUTPUT],
+            "input_cost_usd": round(totals[FIELD_INPUT_COST] / MICRO_UNITS, 6),
+            "output_cost_usd": round(totals[FIELD_OUTPUT_COST] / MICRO_UNITS, 6),
             "cost_usd": round(totals[FIELD_COST] / MICRO_UNITS, 6),
             "backend": self.backend,
         }
@@ -733,6 +758,12 @@ class TokenUsageLedger:
                     "input_tokens": prompt,
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
+                    "input_cost_usd": round(
+                        int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "output_cost_usd": round(
+                        int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
                     "cost_usd": round(
                         int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
                     ),
@@ -788,6 +819,12 @@ class TokenUsageLedger:
                     "input_tokens": prompt,
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
+                    "input_cost_usd": round(
+                        int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "output_cost_usd": round(
+                        int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
                     "cost_usd": round(
                         int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
                     ),
@@ -827,6 +864,12 @@ class TokenUsageLedger:
                     "input_tokens": prompt,
                     "output_tokens": completion,
                     "total_tokens": prompt + completion,
+                    "input_cost_usd": round(
+                        int(data.get(FIELD_INPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "output_cost_usd": round(
+                        int(data.get(FIELD_OUTPUT_COST) or 0) / MICRO_UNITS, 6
+                    ),
                     "cost_usd": round(
                         int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
                     ),
@@ -1346,6 +1389,8 @@ class UsageReporter:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             cost_usd=cost_usd,
+            input_cost_usd=input_cost,
+            output_cost_usd=output_cost,
         )
         self.recorded = True
 

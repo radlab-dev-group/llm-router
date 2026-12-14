@@ -253,13 +253,15 @@ requests             3
 input tokens       400
 output tokens       70
 total tokens       470
+input cost     $0.2900
+output cost    $8.2100
 cost           $8.5000
 
 Per model:
-model           requests  input tokens  output tokens  total tokens     cost
---------------  --------  ------------  -------------  ------------  -------
-claude-4-opus          1           320             30           350  $8.2500
-google/gemma-3         2           100             20           120  $0.2500
+model           requests  input tokens  output tokens  total tokens  input cost  output cost     cost
+--------------  --------  ------------  -------------  ------------  ----------  -----------  -------
+claude-4-opus          1           320             30           350     $0.2400      $8.0100  $8.2500
+google/gemma-3         2           100             20           120     $0.0500      $0.2000  $0.2500
 ```
 
 ### `show` — flags

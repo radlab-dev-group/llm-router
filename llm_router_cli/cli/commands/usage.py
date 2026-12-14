@@ -124,6 +124,8 @@ class UsageCommand(BaseCommand):
                 "input tokens",
                 "output tokens",
                 "total tokens",
+                "input cost",
+                "output cost",
                 "cost",
             ],
             [
@@ -133,11 +135,13 @@ class UsageCommand(BaseCommand):
                     cls._human_int(row.get("input_tokens")),
                     cls._human_int(row.get("output_tokens")),
                     cls._human_int(row.get("total_tokens")),
+                    cls._money(row.get("input_cost_usd")),
+                    cls._money(row.get("output_cost_usd")),
                     cls._money(row.get("cost_usd")),
                 ]
                 for row in rows
             ],
-            aligns=("l", "r", "r", "r", "r", "r"),
+            aligns=("l", "r", "r", "r", "r", "r", "r", "r"),
         )
 
     @staticmethod
@@ -655,6 +659,8 @@ class UsageCommand(BaseCommand):
             ["input tokens", cls._human_int(snapshot.get("input_tokens"))],
             ["output tokens", cls._human_int(snapshot.get("output_tokens"))],
             ["total tokens", cls._human_int(snapshot.get("total_tokens"))],
+            ["input cost", cls._money(snapshot.get("input_cost_usd"))],
+            ["output cost", cls._money(snapshot.get("output_cost_usd"))],
             ["cost", cls._money(snapshot.get("cost_usd"))],
         ]
         print(cls._render_table(["METRIC", "VALUE"], rows, aligns=("l", "r")))
@@ -701,6 +707,8 @@ class UsageCommand(BaseCommand):
                             "input tokens",
                             "output tokens",
                             "total tokens",
+                            "input cost",
+                            "output cost",
                             "cost",
                         ],
                         [
@@ -709,10 +717,12 @@ class UsageCommand(BaseCommand):
                                 cls._human_int(row.get("input_tokens")),
                                 cls._human_int(row.get("output_tokens")),
                                 cls._human_int(row.get("total_tokens")),
+                                cls._money(row.get("input_cost_usd")),
+                                cls._money(row.get("output_cost_usd")),
                                 cls._money(row.get("cost_usd")),
                             ]
                         ],
-                        aligns=("r", "r", "r", "r", "r"),
+                        aligns=("r",) * 7,
                     )
                 )
             )

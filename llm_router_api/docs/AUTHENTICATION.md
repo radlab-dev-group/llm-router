@@ -282,6 +282,8 @@ the same route (also `builtin`) deletes the ledger buckets of one period — `?p
 | `requests`             | Responses recorded for the key in the period                |
 | `input_tokens`         | Prompt tokens                                              |
 | `output_tokens`        | Completion tokens                                          |
+| `input_cost_usd`       | What the input tokens cost alone, from the `input` price (0 before the split existed) |
+| `output_cost_usd`      | What the output tokens cost alone, from the `output` price |
 | `cost_usd`             | Cost from the answering provider's `pricing` block (0 when unpriced) |
 | `budget`               | `monthly_tokens` / `used` / `remaining` / `exceeded`, plus `monthly_cost_usd` / `cost_used` / `cost_remaining` / `cost_exceeded` when the policy declares a cost budget |
 | `by_model`             | Fleet-wide per-model roll-up (skip with `?by_model=false`)  |

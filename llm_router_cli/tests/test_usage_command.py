@@ -61,6 +61,8 @@ class FakeLedger:
             "input_tokens": 400,
             "output_tokens": 70,
             "total_tokens": 470,
+            "input_cost_usd": 0.29,
+            "output_cost_usd": 8.21,
             "cost_usd": 8.5,
             "backend": "redis",
             "by_model": [
@@ -70,6 +72,8 @@ class FakeLedger:
                     "input_tokens": 320,
                     "output_tokens": 30,
                     "total_tokens": 350,
+                    "input_cost_usd": 0.24,
+                    "output_cost_usd": 8.01,
                     "cost_usd": 8.25,
                 },
                 {
@@ -78,6 +82,8 @@ class FakeLedger:
                     "input_tokens": 100,
                     "output_tokens": 20,
                     "total_tokens": 120,
+                    "input_cost_usd": 0.05,
+                    "output_cost_usd": 0.20,
                     "cost_usd": 0.25,
                 },
             ],
@@ -101,6 +107,8 @@ class FakeLedger:
                     "input_tokens": 400,
                     "output_tokens": 70,
                     "total_tokens": 470,
+                    "input_cost_usd": 0.29,
+                    "output_cost_usd": 8.21,
                     "cost_usd": 8.5,
                     "by_model": [
                         {
@@ -109,6 +117,8 @@ class FakeLedger:
                             "input_tokens": 320,
                             "output_tokens": 30,
                             "total_tokens": 350,
+                            "input_cost_usd": 0.24,
+                            "output_cost_usd": 8.01,
                             "cost_usd": 8.25,
                         },
                         {
@@ -117,6 +127,8 @@ class FakeLedger:
                             "input_tokens": 100,
                             "output_tokens": 20,
                             "total_tokens": 120,
+                            "input_cost_usd": 0.05,
+                            "output_cost_usd": 0.20,
                             "cost_usd": 0.25,
                         },
                     ],
@@ -127,6 +139,8 @@ class FakeLedger:
                     "input_tokens": 7,
                     "output_tokens": 3,
                     "total_tokens": 10,
+                    "input_cost_usd": 0.0,
+                    "output_cost_usd": 0.0,
                     "cost_usd": 0.0,
                     "by_model": [],
                 },
@@ -219,6 +233,10 @@ def test_table_shows_the_totals(capsys, ledger):
     out = capsys.readouterr().out
     assert "total tokens" in out
     assert "470" in out
+    assert "input cost" in out
+    assert "output cost" in out
+    assert "$0.2900" in out
+    assert "$8.2100" in out
     assert "$8.5000" in out
     assert PERIOD in out
 
@@ -247,8 +265,18 @@ def test_by_model_table(capsys, ledger):
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
     assert "input tokens  output tokens  total tokens" in out
+    assert "total tokens  input cost  output cost" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
-    assert row == ["claude-4-opus", "1", "320", "30", "350", "$8.2500"]
+    assert row == [
+        "claude-4-opus",
+        "1",
+        "320",
+        "30",
+        "350",
+        "$0.2400",
+        "$8.0100",
+        "$8.2500",
+    ]
 
 
 def test_by_model_hint_when_rows_are_absent(capsys, monkeypatch):
@@ -463,6 +491,8 @@ def _report(**overrides: Any) -> Dict[str, Any]:
         "input_tokens": 400,
         "output_tokens": 70,
         "total_tokens": 470,
+        "input_cost_usd": 0.29,
+        "output_cost_usd": 8.21,
         "cost_usd": 8.5,
         "backend": "redis",
     }
@@ -684,7 +714,16 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
-    assert row == ["claude-4-opus", "1", "320", "30", "350", "$8.2500"]
+    assert row == [
+        "claude-4-opus",
+        "1",
+        "320",
+        "30",
+        "350",
+        "$0.2400",
+        "$8.0100",
+        "$8.2500",
+    ]
     assert ledger.key_calls == [{"key_id": None, "period": PERIOD}]
 
 

@@ -41,8 +41,26 @@ _FLASK_APP = Flask("usage-endpoint-test")
 def _ledger() -> TokenUsageLedger:
     """Return an in‑memory ledger with two keys and two models recorded."""
     ledger = TokenUsageLedger(redis_client=None)
-    ledger.record("k1", "google/gemma-3", 100, 20, 0.25, period=PERIOD)
-    ledger.record("k1", "claude-4-opus", 300, 50, 8.25, period=PERIOD)
+    ledger.record(
+        "k1",
+        "google/gemma-3",
+        100,
+        20,
+        0.25,
+        input_cost_usd=0.05,
+        output_cost_usd=0.20,
+        period=PERIOD,
+    )
+    ledger.record(
+        "k1",
+        "claude-4-opus",
+        300,
+        50,
+        8.25,
+        input_cost_usd=0.75,
+        output_cost_usd=7.50,
+        period=PERIOD,
+    )
     ledger.record("k2", "google/gemma-3", 7, 3, 0.0, period=PERIOD)
     return ledger
 
@@ -279,6 +297,8 @@ class TestByKey:
         keys = body["keys"]
         assert [row["key_id"] for row in keys] == ["k1", "k2"]
         assert keys[0]["total_tokens"] == 470
+        assert keys[0]["input_cost_usd"] == 0.8
+        assert keys[0]["output_cost_usd"] == 7.7
         assert {row["model"] for row in keys[0]["by_model"]} == {
             "claude-4-opus",
             "google/gemma-3",
