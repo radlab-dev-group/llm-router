@@ -68,7 +68,7 @@ Having a single source of truth for model definitions makes it easy to:
 | `tool_calling` | `bool`                    | Whether the provider supports tool‑calling (function calling).                                                                      | `true`                          |
 | `is_embedding` | `bool`                    | Whether the model is an embedding model (determines use of embedding endpoints).                                                    | `true`                          |
 | `provider_options` | `object` (optional)    | Provider‑specific options consumed only by the request adapter of the matching `api_type`. For `vertex_ai`: `project`, `region` (or `location`), `api_version` (default `v1`), `publisher` (default `google`), `api_key` (`x-goog-api-key`), `credentials_file` (service‑account JSON for Google ADC), `scopes`, plus `generation_config` / `safety_settings` merged into the Gemini request. For `bedrock`: `region` (or `aws_region`), `profile`, `access_key_id` / `secret_access_key` / `session_token` (static credentials for SigV4), `additional_model_request_fields` (merged in as `additionalModelRequestFields`), `guardrail_config` (passed through as `guardrailConfig`), and the embedding keys `embedding_input_type` (default `search_document` for Cohere v3, `input` for v4), `embedding_truncate` and `embedding_body` (exact request document). For `azure_openai`: `api_version` (the `api-version` query parameter), `api_style` (`deployments` / `v1`), `deployment`, `api_key`, `access_token`, the Microsoft Entra ID credentials (`tenant_id` / `client_id` / `client_secret` / `federated_token_file`) and the Entra ID overrides `scope` / `authority_host` / `token_url`. For `mock`: `reply`, `prompt_tokens`, `completion_tokens`, `chunks`, `latency_ms`, `dimensions` — see [🎭 Mock providers](#-mock-providers-api_type-mock). Never sent in the downstream payload, hidden from `/models`. | `{"project": "my-proj", "region": "europe-central2"}` |
-| `pricing`      | `object` (optional)    | Price list **of this provider**, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. It sits on the provider because a model is usually served by several of them and each bills differently; a model‑level block is inherited by the providers that lack one. Keys: `input`, `output` (either may be omitted, e.g. for embedding models) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
+| `pricing`      | `object` (optional)    | Price list **of this provider**, in **USD per 1M tokens** — the input the `llm_router_cost_usd_total` counter and the per‑key ledger are computed from. It sits on the provider because a model is usually served by several of them and each bills differently; a model‑level block is inherited by the providers that lack one. Keys: `input`, `output` (either may be omitted, e.g. for embedding models), `cache` (optional — the price of an input token served from the provider's prefix cache; without it the cached tokens are priced at the `input` price) and `currency` (default `USD`). Absent, or a non‑numeric value, means *not priced*: tokens are still counted, cost stays zero. `0` is a price, not an absence — use it for a provider on your own hardware. See [💰 `pricing`](#-pricing-price-list). | `{"input": 0.3, "output": 2.5}` |
 
 ### 💰 `pricing` (price list)
 
@@ -131,6 +131,14 @@ Notes worth knowing:
 * **One direction is enough.** An embedding model has no completion tokens, so
   `"pricing": { "input": 0.02 }` is complete — the missing direction contributes
   nothing rather than being an error.
+* **`cache` is the optional third price.**  A provider that caches a repeated
+  prompt (prompt / prefix caching) prices the cached part lower, and the router
+  reads how much of a prompt was cached off the usage the provider reports
+  (`prompt_tokens_details.cached_tokens` and its per‑vendor shapes).  With
+  `"cache"` in the block, the cached tokens are priced at that rate; without it
+  they are priced at the `input` price — the key only ever lowers an estimate,
+  never raises it.  A `0.0`‑priced self‑hosted provider needs no `cache`: its
+  cached tokens cost nothing either way.
 * **The price also routes.** The `cheapest` and `cost_weighted` load-balancing
   strategies pick a provider from exactly this block, and a provider with no price
   is weighted as the dearest one of its model — so declaring it is what gets a
@@ -145,20 +153,23 @@ Notes worth knowing:
   [ROUTING_METRICS.md](ROUTING_METRICS.md) and
   [AUTHENTICATION.md](AUTHENTICATION.md).
 
-Prices used by the two shipped example configs (December 2025 / January 2026
-public price lists, USD per 1M tokens — **check your own region and contract**):
+Prices used by the shipped example configs (December 2025 / January 2026
+public price lists, USD per 1M tokens; the `cache` price is the fraction of
+the input price the blocks apply to a prefix‑cache hit — Anthropic ×0.10,
+Gemini ×0.25, the OpenAI‑shaped and self‑hosted providers ×0.50 — **check
+your own region and contract**):
 
-| Model                                   | Input | Output | Source                                    |
-|-----------------------------------------|-------|--------|-------------------------------------------|
-| `gemini-2.5-flash-lite`                 | 0.10  | 0.40   | Google AI Studio pricing                  |
-| `gemini-3.1-flash-lite-preview`         | 0.25  | 1.50   | Google AI Studio pricing                  |
-| `gemini-2.5-flash` (Vertex)             | 0.30  | 2.50   | Vertex AI pricing                         |
-| `claude-sonnet-4`                       | 3.00  | 15.00  | Anthropic pricing                         |
-| `claude-4-opus`                         | 15.00 | 75.00  | Anthropic pricing                         |
-| `gpt-4o` (Azure OpenAI, global)         | 2.50  | 10.00  | Azure OpenAI pricing (EU: 2.75 / 11.00)   |
-| `gpt-3.5-turbo-0125`                    | 0.50  | 1.50   | OpenAI pricing                            |
-| `titan-embed-text-v2`                   | 0.02  | –      | Bedrock pricing (input only)              |
-| self‑hosted `vllm` / `ollama` / `llama.cpp` | 0.00 | 0.00 | your electricity bill                     |
+| Model                                   | Input | Output | Cache  | Source                                    |
+|-----------------------------------------|-------|--------|--------|-------------------------------------------|
+| `gemini-2.5-flash-lite`                 | 0.10  | 0.40   | 0.025  | Google AI Studio pricing                  |
+| `gemini-3.1-flash-lite-preview`         | 0.25  | 1.50   | 0.0625 | Google AI Studio pricing                  |
+| `gemini-2.5-flash` (Vertex)             | 0.30  | 2.50   | 0.075  | Vertex AI pricing                         |
+| `claude-sonnet-4`                       | 3.00  | 15.00  | 0.30   | Anthropic pricing                         |
+| `claude-4-opus`                         | 15.00 | 75.00  | 1.50   | Anthropic pricing                         |
+| `gpt-4o` (Azure OpenAI, global)         | 2.50  | 10.00  | 1.25   | Azure OpenAI pricing (EU: 2.75 / 11.00)   |
+| `gpt-3.5-turbo-0125`                    | 0.50  | 1.50   | 0.25   | OpenAI pricing                            |
+| `titan-embed-text-v2`                   | 0.02  | –      | –      | Bedrock pricing (input only)              |
+| self‑hosted `vllm` / `ollama` / `llama.cpp` | 0.00 | 0.00 | 0.00 | your electricity bill                     |
 
 ### 🛟 `fallback_model` (model level)
 
