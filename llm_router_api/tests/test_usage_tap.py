@@ -33,10 +33,15 @@ class _Reporter:
         self.calls: List[tuple] = []
         self.broken = broken
 
-    def record(self, prompt_tokens: int, completion_tokens: int) -> None:
+    def record(
+        self,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cached_tokens: int = 0,
+    ) -> None:
         if self.broken:
             raise RuntimeError("ledger blew up")
-        self.calls.append((prompt_tokens, completion_tokens))
+        self.calls.append((prompt_tokens, completion_tokens, cached_tokens))
 
 
 class _Provider:
@@ -127,20 +132,20 @@ class TestExtractUsage:
 
     def test_openai(self):
         obj = {"usage": {"prompt_tokens": 11, "completion_tokens": 7}}
-        assert extract_usage(obj) == (11, 7, None)
+        assert extract_usage(obj) == (11, 7, None, None)
 
     def test_openai_with_total(self):
         obj = {"usage": {"prompt_tokens": 11, "completion_tokens": 7, "total": 0}}
         obj["usage"]["total_tokens"] = 18
-        assert extract_usage(obj) == (11, 7, 18)
+        assert extract_usage(obj) == (11, 7, 18, None)
 
     def test_anthropic_input_tokens(self):
         obj = {"usage": {"input_tokens": 20, "output_tokens": 5}}
-        assert extract_usage(obj) == (20, 5, None)
+        assert extract_usage(obj) == (20, 5, None, None)
 
     def test_bedrock_camel_case(self):
         obj = {"usage": {"inputTokens": 30, "outputTokens": 12, "totalTokens": 42}}
-        assert extract_usage(obj) == (30, 12, 42)
+        assert extract_usage(obj) == (30, 12, 42, None)
 
     def test_vertex_usage_metadata(self):
         obj = {
@@ -150,17 +155,18 @@ class TestExtractUsage:
                 "totalTokenCount": 13,
             }
         }
-        assert extract_usage(obj) == (4, 9, 13)
+        assert extract_usage(obj) == (4, 9, 13, None)
 
     def test_ollama_counters(self):
         obj = {"response": "hi", "prompt_eval_count": 8, "eval_count": 3}
-        assert extract_usage(obj) == (8, 3, None)
+        assert extract_usage(obj) == (8, 3, None, None)
 
     def test_ollama_partial(self):
-        assert extract_usage({"prompt_eval_count": 8}) == (8, None, None)
+        assert extract_usage({"prompt_eval_count": 8}) == (8, None, None, None)
 
     def test_no_usage_at_all(self):
         assert extract_usage({"id": "chatcmpl-1", "choices": []}) == (
+            None,
             None,
             None,
             None,
@@ -168,30 +174,30 @@ class TestExtractUsage:
 
     def test_non_dict_is_ignored(self):
         for obj in (None, "usage", 7, [1, 2]):
-            assert extract_usage(obj) == (None, None, None)
+            assert extract_usage(obj) == (None, None, None, None)
 
     def test_usage_that_is_not_an_object(self):
-        assert extract_usage({"usage": None}) == (None, None, None)
+        assert extract_usage({"usage": None}) == (None, None, None, None)
 
     def test_strings_are_coerced(self):
         obj = {"usage": {"prompt_tokens": "11", "completion_tokens": "7"}}
-        assert extract_usage(obj) == (11, 7, None)
+        assert extract_usage(obj) == (11, 7, None, None)
 
     def test_garbage_values_are_dropped(self):
         obj = {"usage": {"prompt_tokens": "many", "completion_tokens": {}}}
-        assert extract_usage(obj) == (None, None, None)
+        assert extract_usage(obj) == (None, None, None, None)
 
     def test_negative_is_dropped(self):
         obj = {"usage": {"prompt_tokens": -1, "completion_tokens": 0}}
-        assert extract_usage(obj) == (None, 0, None)
+        assert extract_usage(obj) == (None, 0, None, None)
 
     def test_bool_is_not_a_count(self):
         obj = {"usage": {"prompt_tokens": True}}
-        assert extract_usage(obj) == (None, None, None)
+        assert extract_usage(obj) == (None, None, None, None)
 
     def test_openai_wins_over_ollama(self):
         obj = {"usage": {"prompt_tokens": 11}, "prompt_eval_count": 999}
-        assert extract_usage(obj) == (11, None, None)
+        assert extract_usage(obj) == (11, None, None, None)
 
     def test_responses_api_completed_nested_usage(self):
         obj = {
@@ -208,18 +214,93 @@ class TestExtractUsage:
                 },
             },
         }
-        assert extract_usage(obj) == (120, 45, 165)
+        assert extract_usage(obj) == (120, 45, 165, None)
 
     def test_responses_api_incomplete_nested_usage(self):
         obj = {
             "type": "response.incomplete",
             "response": {"usage": {"input_tokens": 80, "output_tokens": 10}},
         }
-        assert extract_usage(obj) == (80, 10, None)
+        assert extract_usage(obj) == (80, 10, None, None)
 
     def test_responses_api_null_nested_usage(self):
         obj = {"type": "response.created", "response": {"usage": None}}
-        assert extract_usage(obj) == (None, None, None)
+        assert extract_usage(obj) == (None, None, None, None)
+
+
+# ---------------------------------------------------------------------------
+# extract_usage — the cached part of the prompt, one vendor at a time.
+# ---------------------------------------------------------------------------
+class TestExtractCachedUsage:
+    """``extract_usage`` reads the cache counts out of every shape."""
+
+    def test_openai_cached_tokens(self):
+        obj = {
+            "usage": {
+                "prompt_tokens": 36,
+                "completion_tokens": 7,
+                "prompt_tokens_details": {"cached_tokens": 32},
+            }
+        }
+        assert extract_usage(obj) == (36, 7, None, 32)
+
+    def test_responses_cached_tokens_are_nested(self):
+        obj = {
+            "type": "response.completed",
+            "response": {
+                "usage": {
+                    "input_tokens": 120,
+                    "output_tokens": 45,
+                    "input_tokens_details": {"cached_tokens": 64},
+                }
+            },
+        }
+        assert extract_usage(obj) == (120, 45, None, 64)
+
+    def test_anthropic_cache_sits_beside_the_input(self):
+        """Anthropic's cached tokens are not part of ``input_tokens``."""
+        obj = {
+            "usage": {
+                "input_tokens": 4,
+                "cache_read_input_tokens": 300,
+                "cache_creation_input_tokens": 20,
+                "output_tokens": 9,
+            }
+        }
+        assert extract_usage(obj) == (324, 9, None, 300)
+
+    def test_anthropic_cache_read_alone(self):
+        obj = {"usage": {"input_tokens": 4, "cache_read_input_tokens": 300}}
+        assert extract_usage(obj) == (304, None, None, 300)
+
+    def test_gemini_cached_tokens_count(self):
+        obj = {
+            "usageMetadata": {
+                "promptTokenCount": 40,
+                "candidatesTokenCount": 9,
+                "cachedTokensCount": 32,
+            }
+        }
+        assert extract_usage(obj) == (40, 9, None, 32)
+
+    def test_bedrock_cache_read_is_camel_case(self):
+        obj = {
+            "usage": {
+                "inputTokens": 30,
+                "outputTokens": 12,
+                "cacheReadInputTokens": 16,
+            }
+        }
+        assert extract_usage(obj) == (30, 12, None, 16)
+
+    def test_cached_garbage_is_dropped(self):
+        obj = {
+            "usage": {
+                "prompt_tokens": 5,
+                "prompt_tokens_details": {"cached_tokens": "many"},
+            }
+        }
+        assert extract_usage(obj) == (5, None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -234,19 +315,19 @@ class TestFeed:
             b'data: {"choices":[{"delta":{}}],'
             b'"usage":{"prompt_tokens":11,"completion_tokens":7}}\n\n'
         )
-        assert tap.totals == (11, 7, None)
+        assert tap.totals == (11, 7, None, None)
 
     def test_ndjson_trailing_comma(self):
         tap = _tap()
         tap.feed(b'{"response":"hi","prompt_eval_count":8,"eval_count":3},\n')
-        assert tap.totals == (8, 3, None)
+        assert tap.totals == (8, 3, None, None)
 
     def test_line_split_across_chunks(self):
         tap = _tap()
         payload = b'data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n\n'
         for index in range(len(payload)):
             tap.feed(payload[index : index + 1])
-        assert tap.totals == (11, 7, None)
+        assert tap.totals == (11, 7, None, None)
 
     def test_two_lines_in_one_chunk(self):
         tap = _tap()
@@ -254,25 +335,25 @@ class TestFeed:
             b'data: {"usage":{"prompt_tokens":1}}\n'
             b'data: {"usage":{"completion_tokens":2}}\n'
         )
-        assert tap.totals == (1, 2, None)
+        assert tap.totals == (1, 2, None, None)
 
     def test_str_chunks_are_accepted(self):
         tap = _tap()
         tap.feed('data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n')
-        assert tap.totals == (11, 7, None)
+        assert tap.totals == (11, 7, None, None)
 
     def test_lines_without_a_marker_are_not_parsed(self):
         tap = _tap()
         tap.feed(b'data: {"choices":[{"delta":{"content":"a usage note"}}]}\n\n')
         tap.feed(b"data: [DONE]\n\n")
         tap.feed(b"")
-        assert tap.totals == (None, None, None)
+        assert tap.totals == (None, None, None, None)
 
     def test_broken_json_is_survivable(self):
         tap = _tap()
         tap.feed(b'data: {"usage":{"prompt_tk\n')
         tap.feed(b'data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n')
-        assert tap.totals == (11, 7, None)
+        assert tap.totals == (11, 7, None, None)
 
     def test_a_huge_line_is_dropped_not_buffered(self):
         tap = _tap()
@@ -280,7 +361,7 @@ class TestFeed:
         assert tap._buffer == b""
         assert tap._overflow is True
         tap.feed(b'data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n')
-        assert tap.totals == (11, 7, None)
+        assert tap.totals == (11, 7, None, None)
 
     def test_cumulative_values_keep_the_largest(self):
         tap = _tap()
@@ -290,7 +371,27 @@ class TestFeed:
         tap.feed(
             b'data: {"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":3}}\n'
         )
-        assert tap.totals == (4, 9, None)
+        assert tap.totals == (4, 9, None, None)
+
+    def test_cached_tokens_ride_along(self):
+        tap = _tap()
+        tap.feed(
+            b'data: {"usage":{"prompt_tokens":36,"completion_tokens":7,'
+            b'"prompt_tokens_details":{"cached_tokens":32}}}\n'
+        )
+        assert tap.totals == (36, 7, None, 32)
+
+    def test_cached_keeps_the_largest(self):
+        tap = _tap()
+        tap.feed(
+            b'data: {"usage":{"prompt_tokens":10,'
+            b'"prompt_tokens_details":{"cached_tokens":8}}}\n'
+        )
+        tap.feed(
+            b'data: {"usage":{"prompt_tokens":10,'
+            b'"prompt_tokens_details":{"cached_tokens":3}}}\n'
+        )
+        assert tap.totals == (10, None, None, 8)
 
     def test_feed_after_close_is_ignored(self):
         reporter = _Reporter()
@@ -298,8 +399,8 @@ class TestFeed:
         tap.feed(b'data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n')
         tap.close()
         tap.feed(b'data: {"usage":{"prompt_tokens":99,"completion_tokens":99}}\n')
-        assert tap.totals == (11, 7, None)
-        assert reporter.calls == [(11, 7)]
+        assert tap.totals == (11, 7, None, None)
+        assert reporter.calls == [(11, 7, 0)]
 
 
 # ---------------------------------------------------------------------------
@@ -313,13 +414,13 @@ class TestFeedEvent:
         tap.feed_event(
             "metadata", {"usage": {"inputTokens": 30, "outputTokens": 12}}
         )
-        assert tap.totals == (30, 12, None)
+        assert tap.totals == (30, 12, None, None)
 
     def test_other_events_are_ignored(self):
         tap = _tap()
         tap.feed_event("chunkBytes", b"some bytes")
         tap.feed_event("messageStop", {"stopReason": "end_turn"})
-        assert tap.totals == (None, None, None)
+        assert tap.totals == (None, None, None, None)
 
     def test_frame_after_close_is_ignored(self):
         reporter = _Reporter()
@@ -327,7 +428,7 @@ class TestFeedEvent:
         tap.feed_event("metadata", {"usage": {"inputTokens": 30}})
         tap.close()
         tap.feed_event("metadata", {"usage": {"inputTokens": 999}})
-        assert tap.totals == (30, None, None)
+        assert tap.totals == (30, None, None, None)
 
 
 # ---------------------------------------------------------------------------
@@ -341,7 +442,7 @@ class TestClose:
         tap = _tap(reporter)
         tap.feed(b'data: {"usage":{"prompt_tokens":11,"completion_tokens":7}}\n')
         tap.close()
-        assert reporter.calls == [(11, 7)]
+        assert reporter.calls == [(11, 7, 0)]
 
     def test_reports_exactly_once(self):
         reporter = _Reporter()
@@ -369,14 +470,14 @@ class TestClose:
         tap = _tap(reporter)
         tap.feed(b'{"usage":{"totalTokens":42}}\n')
         tap.close()
-        assert reporter.calls == [(0, 42)]
+        assert reporter.calls == [(0, 42, 0)]
 
     def test_prompt_only(self):
         reporter = _Reporter()
         tap = _tap(reporter)
         tap.feed(b'{"usage":{"inputTokens":30}}\n')
         tap.close()
-        assert reporter.calls == [(30, 0)]
+        assert reporter.calls == [(30, 0, 0)]
 
     def test_a_broken_reporter_does_not_break_the_stream(self):
         tap = _tap(_Reporter(broken=True))
@@ -397,7 +498,7 @@ class TestClose:
             b'"output_tokens":50,"total_tokens":300}}}\n\n'
         )
         tap.close()
-        assert reporter.calls == [(250, 50)]
+        assert reporter.calls == [(250, 50, 0)]
 
     def test_close_flushes_trailing_line_without_newline(self):
         reporter = _Reporter()
@@ -407,7 +508,31 @@ class TestClose:
             b'"response":{"usage":{"input_tokens":15,"output_tokens":5}}}'
         )
         tap.close()
-        assert reporter.calls == [(15, 5)]
+        assert reporter.calls == [(15, 5, 0)]
+
+    def test_reports_the_cached_count(self):
+        reporter = _Reporter()
+        tap = _tap(reporter)
+        tap.feed(
+            b'data: {"usage":{"prompt_tokens":36,"completion_tokens":7,'
+            b'"prompt_tokens_details":{"cached_tokens":32}}}\n'
+        )
+        tap.close()
+        assert reporter.calls == [(36, 7, 32)]
+
+    def test_an_anthropic_stream_sums_the_cache_into_the_prompt(self):
+        reporter = _Reporter()
+        tap = _tap(reporter, api_type="anthropic")
+        tap.feed(
+            b"event: message_start\n"
+            b'data: {"type":"message_start","message":{"usage":'
+            b'{"input_tokens":4,"cache_read_input_tokens":300,'
+            b'"cache_creation_input_tokens":20}}}\n\n'
+            b"event: message_delta\n"
+            b'data: {"type":"message_delta","usage":{"output_tokens":9}}\n\n'
+        )
+        tap.close()
+        assert reporter.calls == [(324, 9, 300)]
 
 
 # ---------------------------------------------------------------------------
@@ -508,7 +633,7 @@ class TestTappedResponse:
         wrapped = tap.wrap(response)
         assert len(list(wrapped.iter_lines())) == 1
         wrapped.__exit__(None, None, None)
-        assert reporter.calls == [(11, 7)]
+        assert reporter.calls == [(11, 7, 0)]
 
     def test_iter_content_feeds_the_tap(self):
         reporter = _Reporter()
@@ -520,7 +645,7 @@ class TestTappedResponse:
         assert b"".join(collected) == line
         assert len(collected) > 1, "the chunk really has to be split"
         wrapped.__exit__(None, None, None)
-        assert reporter.calls == [(11, 7)]
+        assert reporter.calls == [(11, 7, 0)]
 
     def test_raw_iteration_feeds_the_tap(self):
         reporter = _Reporter()
@@ -530,7 +655,7 @@ class TestTappedResponse:
             b'{"usage":{"prompt_tokens":11}}\n'
         ]
         tap.close()
-        assert reporter.calls == [(11, 0)]
+        assert reporter.calls == [(11, 0, 0)]
 
     def test_context_manager_closes_both(self):
         reporter = _Reporter()
@@ -541,7 +666,7 @@ class TestTappedResponse:
         with tap.wrap(response) as wrapped:
             list(wrapped.iter_lines())
         assert (response.entered, response.exited) == (1, 1)
-        assert reporter.calls == [(11, 7)]
+        assert reporter.calls == [(11, 7, 0)]
 
     def test_a_failure_mid_stream_still_reports(self):
         reporter = _Reporter()
@@ -556,7 +681,7 @@ class TestTappedResponse:
         wrapped.__exit__(
             RuntimeError("client hung up"), RuntimeError("client hung up"), None
         )
-        assert reporter.calls == [(11, 7)]
+        assert reporter.calls == [(11, 7, 0)]
 
 
 # ---------------------------------------------------------------------------

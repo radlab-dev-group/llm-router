@@ -33,6 +33,16 @@ Bedrock              ``metadata.usage.{input,output,total}Tokens``
 Ollama / LM Studio   ``prompt_eval_count`` / ``eval_count``
 ===================  ====================================================
 
+The **cached** part of a prompt rides along where the vendor reports it:
+``prompt_tokens_details.cached_tokens`` on the OpenAI shape (llama.cpp and
+vLLM included), ``input_tokens_details.cached_tokens`` on the Responses API,
+``cachedTokensCount`` on Gemini and ``cacheReadInputTokens`` on Bedrock.
+Anthropic is the shape that needs care: its ``cache_read_input_tokens``
+sits *beside* ``input_tokens`` rather than inside it, so there the prompt
+is the sum of the three usage numbers.  Cached tokens are a **subset** of
+the prompt wherever the router counts them — they split the input, they
+do not add to it.
+
 Values are treated as **cumulative**: the largest number seen per direction
 wins, which is what a provider that repeats ``usageMetadata`` in every chunk
 means and costs nothing for the providers that report once.  A stream that
@@ -79,7 +89,9 @@ def _as_int(value: Any) -> Optional[int]:
     return number if number >= 0 else None
 
 
-def extract_usage(obj: Any) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+def extract_usage(
+    obj: Any,
+) -> Tuple[Optional[int], Optional[int], Optional[int], Optional[int]]:
     """
     Pull the token counts out of one decoded provider object.
 
@@ -90,16 +102,22 @@ def extract_usage(obj: Any) -> Tuple[Optional[int], Optional[int], Optional[int]
 
     Returns
     -------
-    Tuple[Optional[int], Optional[int], Optional[int]]
-        ``(prompt_tokens, completion_tokens, total_tokens)``; every element is
-        ``None`` when the object does not carry it.
+    Tuple[Optional[int], Optional[int], Optional[int], Optional[int]]
+        ``(prompt_tokens, completion_tokens, total_tokens, cached_tokens)``;
+        every element is ``None`` when the object does not carry it.
+        ``cached_tokens`` is the part of the prompt served from the
+        provider's prefix cache — a subset of ``prompt_tokens`` on every
+        shape, Anthropic included: its ``input_tokens`` excludes the cached
+        part, so the cached numbers are added back into the prompt here
+        rather than left out of it.
     """
     if not isinstance(obj, dict):
-        return (None, None, None)
+        return (None, None, None, None)
 
     prompt: Optional[int] = None
     completion: Optional[int] = None
     total: Optional[int] = None
+    cached: Optional[int] = None
 
     usage = obj.get("usage")
     if not isinstance(usage, dict):
@@ -109,6 +127,13 @@ def extract_usage(obj: Any) -> Tuple[Optional[int], Optional[int], Optional[int]
         nested_response = obj.get("response")
         if isinstance(nested_response, dict):
             usage = nested_response.get("usage")
+    if not isinstance(usage, dict):
+        # Anthropic's ``message_start`` carries the input counts under
+        # ``message``, while ``message_delta`` carries the output ones at the
+        # top level — the two events are absorbed into the same totals.
+        message = obj.get("message")
+        if isinstance(message, dict):
+            usage = message.get("usage")
     if isinstance(usage, dict):
         prompt = _as_int(usage.get("prompt_tokens"))
         if prompt is None:
@@ -123,19 +148,40 @@ def extract_usage(obj: Any) -> Tuple[Optional[int], Optional[int], Optional[int]
         total = _as_int(usage.get("total_tokens"))
         if total is None:
             total = _as_int(usage.get("totalTokens"))
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            cached = _as_int(details.get("cached_tokens"))
+        if cached is None:
+            details = usage.get("input_tokens_details")
+            if isinstance(details, dict):
+                cached = _as_int(details.get("cached_tokens"))
+        cache_read = _as_int(usage.get("cache_read_input_tokens"))
+        cache_creation = _as_int(usage.get("cache_creation_input_tokens"))
+        if cache_read is not None or cache_creation is not None:
+            # Anthropic reports the cache split *beside* ``input_tokens``,
+            # not inside it: the prompt is the sum of the three, and the
+            # cached part of it is what the read tokens were.
+            if prompt is not None:
+                prompt += (cache_read or 0) + (cache_creation or 0)
+            if cache_read is not None:
+                cached = cache_read
+        if cached is None:
+            # Bedrock Converse names its cache field in camel case.
+            cached = _as_int(usage.get("cacheReadInputTokens"))
 
     metadata = obj.get("usageMetadata")
     if isinstance(metadata, dict):
         prompt = _as_int(metadata.get("promptTokenCount"))
         completion = _as_int(metadata.get("candidatesTokenCount"))
         total = _as_int(metadata.get("totalTokenCount"))
+        cached = _as_int(metadata.get("cachedTokensCount"))
 
     if prompt is None and obj.get("prompt_eval_count") is not None:
         # Ollama NDJSON: the final object carries the counters.
         prompt = _as_int(obj.get("prompt_eval_count"))
         completion = _as_int(obj.get("eval_count"))
 
-    return (prompt, completion, total)
+    return (prompt, completion, total, cached)
 
 
 class _TappedResponse:
@@ -241,6 +287,7 @@ class UsageTap:
         self._prompt: Optional[int] = None
         self._completion: Optional[int] = None
         self._total: Optional[int] = None
+        self._cached: Optional[int] = None
         self._closed = False
 
     # ------------------------------------------------------------------ #
@@ -436,7 +483,7 @@ class UsageTap:
         """
         Merge the usage of one decoded object into the running totals.
         """
-        prompt, completion, total = extract_usage(obj)
+        prompt, completion, total, cached = extract_usage(obj)
         if prompt is not None:
             self._prompt = (
                 prompt if self._prompt is None else max(self._prompt, prompt)
@@ -449,16 +496,23 @@ class UsageTap:
             )
         if total is not None:
             self._total = total if self._total is None else max(self._total, total)
+        if cached is not None:
+            self._cached = (
+                cached if self._cached is None else max(self._cached, cached)
+            )
 
     # ------------------------------------------------------------------ #
     # Reporting
     # ------------------------------------------------------------------ #
     @property
-    def totals(self) -> Tuple[Optional[int], Optional[int], Optional[int]]:
+    def totals(
+        self,
+    ) -> Tuple[Optional[int], Optional[int], Optional[int], Optional[int]]:
         """
-        Return what the tap has accumulated: ``(prompt, completion, total)``.
+        Return what the tap has accumulated: ``(prompt, completion, total,
+        cached)``.
         """
-        return (self._prompt, self._completion, self._total)
+        return (self._prompt, self._completion, self._total, self._cached)
 
     def close(self) -> None:
         """
@@ -477,12 +531,12 @@ class UsageTap:
             self._buffer = b""
         self._closed = True
 
-        prompt, completion, total = self.totals
+        prompt, completion, total, cached = self.totals
         if prompt is None and completion is None:
             if total is None:
                 return
             completion = total
         try:
-            self._reporter.record(prompt or 0, completion or 0)
+            self._reporter.record(prompt or 0, completion or 0, cached or 0)
         except Exception as exc:  # a broken reporter must not break the stream
             logger.debug("[usage] stream report failed: %s", exc)

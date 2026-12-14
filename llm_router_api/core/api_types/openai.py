@@ -162,8 +162,17 @@ class OpenAIConverters:
                 if item.get("type") == "text":
                     text_content += item.get("text", "")
 
-            prompt_tokens = response.get("usage", {}).get("input_tokens", 0)
-            completion_tokens = response.get("usage", {}).get("output_tokens", 0)
+            usage = response.get("usage", {})
+            prompt_tokens = int(usage.get("input_tokens", 0))
+            completion_tokens = int(usage.get("output_tokens", 0))
+            # Anthropic reports the cache split *beside* ``input_tokens``,
+            # not inside it: the prompt is the sum of the three, and the
+            # cached part of it is what the read tokens were — the same
+            # invariant :func:`~llm_router_api.core.usage_tap.extract_usage`
+            # keeps for the streamed shape.
+            cache_read = int(usage.get("cache_read_input_tokens", 0))
+            cache_creation = int(usage.get("cache_creation_input_tokens", 0))
+            prompt_tokens += cache_read + cache_creation
 
             return {
                 "id": response.get("id"),
@@ -184,6 +193,9 @@ class OpenAIConverters:
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
                     "total_tokens": prompt_tokens + completion_tokens,
+                    "prompt_tokens_details": (
+                        {"cached_tokens": cache_read} if cache_read else None
+                    ),
                 },
             }
 
