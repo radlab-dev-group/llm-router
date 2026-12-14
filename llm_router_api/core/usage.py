@@ -20,6 +20,15 @@ The ledger window is part of the key name (``…:{key_id}:{YYYY-MM}``), so a
 month rolls over by itself — no reset job, and the counters of an old period
 expire on ``LLM_ROUTER_USAGE_RETENTION_DAYS``.
 
+Four kinds of buckets live under the prefix, and every record writes three of
+them: the key's own bucket (``llm-router:usage:{key_id}:{YYYY-MM}``), the
+model's fleet‑wide roll‑up (``…:model:{slug}:{YYYY-MM}``) and the key's
+breakdown for that model (``…:keymodel:{key_id}:{slug}:{YYYY-MM}``); the
+fourth kind holds the in‑flight budget reservations.  ``snapshot`` answers
+*what has this key spent*, ``keys_snapshot`` answers *what has each key spent,
+on what*, and ``clear`` deletes the buckets of one period — or of every period
+— and reports what went with them.
+
 Costs are stored as **micro‑currency integers** (:data:`MICRO_UNITS`), because
 ``HINCRBY`` only counts integers and a float accumulated over a month of
 requests would drift.
@@ -68,6 +77,15 @@ RESERVE_KEY_PREFIX = "llm-router:usage:res"
 
 #: Hash field of one reservation bucket.
 FIELD_RESERVED = "reserved_tokens"
+
+#: Prefix of the per‑(key, model) breakdown buckets — what one key spent on
+#: one model.  The key bucket answers "what has this key spent", the model
+#: roll‑up answers "what has this model cost the fleet", and neither can be
+#: read back into the other: the breakdown is a third set of buckets, written
+#: beside them by :meth:`TokenUsageLedger.record`.  Buckets written before the
+#: breakdown existed simply have no rows, and the per‑key view degrades to the
+#: key's totals instead of failing.
+KEYMODEL_KEY_PREFIX = "llm-router:usage:keymodel"
 
 #: How long an unsettled hold survives.  Long enough that a slow stream is not
 #: released from under itself, short enough that a crashed worker stops
@@ -292,6 +310,34 @@ def model_bucket_key(model_name: str, period: Optional[str] = None) -> str:
     )
 
 
+def key_model_bucket_key(
+    key_id: str, model_name: str, period: Optional[str] = None
+) -> str:
+    """
+    Return the Redis key of one key's breakdown for one model.
+
+    Parameters
+    ----------
+    key_id : str
+        Key that authenticated the request.
+    model_name : str
+        Model that served it; the key carries its slug, and the bucket carries
+        the name beside the numbers exactly like a model roll‑up does.
+    period : Optional[str]
+        ``YYYY-MM``; the current period when omitted.
+
+    Returns
+    -------
+    str
+        Full Redis key, e.g.
+        ``"llm-router:usage:keymodel:key-abc:claude-4-opus:2026-12"``.
+    """
+    return (
+        f"{KEYMODEL_KEY_PREFIX}:{key_id or ANONYMOUS_KEY_ID}:"
+        f"{_model_slug(model_name)}:{period or current_period()}"
+    )
+
+
 def reserve_bucket_key(key_id: str, period: Optional[str] = None) -> str:
     """
     Return the Redis key that holds one key's in‑flight budget reservations.
@@ -458,7 +504,8 @@ class TokenUsageLedger:
         period: Optional[str] = None,
     ) -> None:
         """
-        Add one response to the key's bucket (and to the model's roll‑up).
+        Add one response to the key's bucket, to the model's roll‑up and to
+        the key's per‑model breakdown for that model.
 
         Parameters
         ----------
@@ -495,6 +542,14 @@ class TokenUsageLedger:
         ]
         if model_name:
             buckets.append((model_bucket_key(model_name, label), model_name))
+            buckets.append(
+                (
+                    key_model_bucket_key(
+                        key_id or ANONYMOUS_KEY_ID, model_name, label
+                    ),
+                    model_name,
+                )
+            )
 
         if self._record_redis(buckets, increments):
             return
@@ -685,6 +740,102 @@ class TokenUsageLedger:
             )
         return rows
 
+    def keys_snapshot(
+        self,
+        key_id: Optional[str] = None,
+        period: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Return the usage of **every key** — each with its per‑model breakdown.
+
+        This is the view ``usage show --by-key`` renders: :meth:`snapshot`
+        sums every key into one report, which answers "what did the fleet
+        spend" but not "what did *this* key spend, and on what".  The
+        breakdown rows come from the per‑(key, model) buckets, so a bucket
+        written before the breakdown existed contributes a key with empty
+        ``by_model`` rows rather than disappearing from the report.
+
+        Parameters
+        ----------
+        key_id : Optional[str]
+            Key to read; every recorded key when omitted.
+        period : Optional[str]
+            ``YYYY-MM``; the current period when omitted.
+
+        Returns
+        -------
+        Dict[str, Any]
+            ``{"period", "backend", "keys"}``, where each row of ``keys``
+            carries the key's totals plus its ``by_model`` rows, sorted by
+            tokens spent (most first) and then by key id.
+        """
+        label = period or current_period()
+        breakdown = self._key_model_rows(label)
+        if key_id:
+            found_keys = [key_id]
+        else:
+            found_keys = sorted(set(self._list_key_ids(label)) | set(breakdown))
+
+        rows: List[Dict[str, Any]] = []
+        for found in found_keys:
+            data = self._read_bucket(bucket_key(found, label))
+            prompt = int(data.get(FIELD_INPUT) or 0)
+            completion = int(data.get(FIELD_OUTPUT) or 0)
+            rows.append(
+                {
+                    "key_id": found,
+                    "requests": int(data.get(FIELD_REQUESTS) or 0),
+                    "input_tokens": prompt,
+                    "output_tokens": completion,
+                    "total_tokens": prompt + completion,
+                    "cost_usd": round(
+                        int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                    "by_model": breakdown.get(found, []),
+                }
+            )
+        rows.sort(key=lambda row: (-row["total_tokens"], row["key_id"]))
+        return {"period": label, "backend": self.backend, "keys": rows}
+
+    def _key_model_rows(self, label: str) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Return the per‑(key, model) breakdown rows recorded in *label*.
+
+        Grouped by key id.  The bucket key carries ``keymodel:{key}:{slug}:
+        {period}``, and both the slug and the period are colon‑free, so the
+        owner is read back with right‑anchored splits — a key id that itself
+        contains a colon stays intact.
+        """
+        prefix = f"{KEYMODEL_KEY_PREFIX}:"
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for bucket in self._scan(f"{prefix}*:{label}"):
+            if not bucket.startswith(prefix):
+                continue
+            rest = bucket[len(prefix) :].rsplit(f":{label}", 1)[0]
+            owner, _, slug = rest.rpartition(":")
+            if not owner or not slug:
+                continue
+            data = self._read_bucket(bucket)
+            if not data:
+                continue
+            prompt = int(data.get(FIELD_INPUT) or 0)
+            completion = int(data.get(FIELD_OUTPUT) or 0)
+            grouped.setdefault(owner, []).append(
+                {
+                    "model": str(data.get(FIELD_MODEL_NAME) or slug),
+                    "requests": int(data.get(FIELD_REQUESTS) or 0),
+                    "input_tokens": prompt,
+                    "output_tokens": completion,
+                    "total_tokens": prompt + completion,
+                    "cost_usd": round(
+                        int(data.get(FIELD_COST) or 0) / MICRO_UNITS, 6
+                    ),
+                }
+            )
+        for rows in grouped.values():
+            rows.sort(key=lambda row: (-row["total_tokens"], row["model"]))
+        return grouped
+
     def _scan(self, pattern: str) -> List[str]:
         """
         Return the decoded keys matching *pattern*.
@@ -755,6 +906,113 @@ class TokenUsageLedger:
                 self._redis_broken = True
         with self._lock:
             return dict(self._memory.get(bucket, {}))
+
+    # ------------------------------------------------------------------ #
+    # Clear
+    # ------------------------------------------------------------------ #
+    def clear(
+        self,
+        period: Optional[str] = None,
+        all_periods: bool = False,
+    ) -> Dict[str, Any]:
+        """
+        Delete the ledger buckets and report what went with them.
+
+        One period, or every recorded one: a bucket is deleted when its own
+        period matches (every bucket key ends with its ``YYYY-MM``), so the
+        key buckets, the model roll‑ups, the per‑(key, model) breakdown and
+        the reservation buckets of that period all go together — a month that
+        is cleared without its holds would let the next request re‑add a hold
+        on top of a counter the cleared holds no longer balance.
+
+        The freed totals are summed from the **key** buckets only: the model
+        roll‑ups and the breakdown buckets restate the same numbers per model,
+        and summing them too would count every token three times.
+
+        Prometheus counters are not touched — they are monotonic by design
+        and a dashboard reads them with ``rate()`` — so a clear resets the
+        ledger, the budget gate's settled history and ``/api/usage``, not the
+        metrics feed.
+
+        Parameters
+        ----------
+        period : Optional[str]
+            ``YYYY-MM`` to clear; the current period when omitted.
+        all_periods : bool
+            Clear every recorded period instead of one.
+
+        Returns
+        -------
+        Dict[str, Any]
+            ``{"period", "all_periods", "backend", "buckets", "keys",
+            "models", "key_models", "reservations", "tokens",
+            "reserved_tokens", "cost_usd"}`` — what was deleted, counted by
+            bucket kind, and what it had added up to.
+        """
+        label = None if all_periods else (period or current_period())
+        pattern = (
+            f"{USAGE_KEY_PREFIX}:*"
+            if all_periods
+            else f"{USAGE_KEY_PREFIX}:*:{label}"
+        )
+        summary: Dict[str, Any] = {
+            "period": label or "*",
+            "all_periods": bool(all_periods),
+            "buckets": 0,
+            "keys": 0,
+            "models": 0,
+            "key_models": 0,
+            "reservations": 0,
+            "tokens": 0,
+            "reserved_tokens": 0,
+            "cost_usd": 0.0,
+        }
+        doomed: List[str] = []
+        for bucket in sorted(self._scan(pattern)):
+            kind = _classify_usage_bucket(bucket)
+            data = self._read_bucket(bucket)
+            if kind == "key":
+                summary["keys"] += 1
+                summary["tokens"] += int(data.get(FIELD_INPUT) or 0) + int(
+                    data.get(FIELD_OUTPUT) or 0
+                )
+                summary["cost_usd"] += int(data.get(FIELD_COST) or 0)
+            elif kind == "model":
+                summary["models"] += 1
+            elif kind == "keymodel":
+                summary["key_models"] += 1
+            elif kind == "reservation":
+                summary["reservations"] += 1
+                summary["reserved_tokens"] += int(data.get(FIELD_RESERVED) or 0)
+            doomed.append(bucket)
+
+        summary["buckets"] = len(doomed)
+        summary["cost_usd"] = round(summary["cost_usd"] / MICRO_UNITS, 6)
+        # Read *after* the scan: a Redis that died under the clear has already
+        # flipped the ledger to its memory backend, and the summary has to
+        # name the backend the buckets were actually read from and deleted in.
+        summary["backend"] = self.backend
+        if doomed:
+            self._delete_buckets(doomed)
+        return summary
+
+    def _delete_buckets(self, buckets: List[str]) -> None:
+        """
+        Delete *buckets* from the active backend, degrading like every write.
+        """
+        if self._redis is not None and not self._redis_broken:
+            try:
+                pipe = self._redis.pipeline()
+                for bucket in buckets:
+                    pipe.delete(bucket)
+                pipe.execute()
+                return
+            except Exception as exc:  # a down Redis must not break the clear
+                logger.debug("[usage] Redis delete failed: %s", exc)
+                self._redis_broken = True
+        with self._lock:
+            for bucket in buckets:
+                self._memory.pop(bucket, None)
 
     # ------------------------------------------------------------------ #
     # Reservations
@@ -933,6 +1191,29 @@ def _memory_match(key: str, pattern: str) -> bool:
     import fnmatch
 
     return fnmatch.fnmatch(key, pattern)
+
+
+def _classify_usage_bucket(key: str) -> str:
+    """
+    Return the kind of one ledger bucket: key, model, keymodel, reservation.
+
+    The kinds are told apart by the prefix segment **and** the depth of the
+    key, because a key may be named ``model`` or ``res``: ``usage:res:2026-12``
+    (four parts) is a key's bucket, while ``usage:res:key:2026-12`` (five) is a
+    reservation — a hold bucket always carries its key id after the prefix, and
+    a roll‑up always carries a non‑empty slug.
+    """
+    parts = key.split(":")
+    if len(parts) < 4 or parts[0] != "llm-router" or parts[1] != "usage":
+        return "other"
+    kind = parts[2]
+    if kind == "res":
+        return "reservation" if len(parts) >= 5 else "key"
+    if kind == "model":
+        return "model" if len(parts) >= 5 else "key"
+    if kind == "keymodel":
+        return "keymodel" if len(parts) >= 6 else "key"
+    return "key"
 
 
 class UsageReporter:
