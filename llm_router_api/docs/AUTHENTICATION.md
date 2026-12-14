@@ -282,6 +282,7 @@ on the same route (also `builtin`) deletes the ledger buckets of one period — 
 |------------------------|------------------------------------------------------------|
 | `requests`             | Responses recorded for the key in the period                |
 | `input_tokens`         | Prompt tokens                                              |
+| `cached_tokens`        | The part of the prompt the provider's prefix cache served — a subset of `input_tokens`, not an addition to it (0 before the field existed) |
 | `output_tokens`        | Completion tokens                                          |
 | `input_cost_usd`       | What the input tokens cost alone, from the `input` price (0 before the split existed) |
 | `output_cost_usd`      | What the output tokens cost alone, from the `output` price |
