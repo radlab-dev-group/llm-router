@@ -70,7 +70,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
             If the public key file is missing or contains no importable keys.
         """
 
-        self._import_result = None
+        self._import_result: Any = None
         self._gpg = gnupg.GPG(homedir=str(self.AUDITOR_PUB_KEY_DIR))
         self._gpg.encoding = "utf-8"
 
