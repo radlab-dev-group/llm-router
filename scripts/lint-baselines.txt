@@ -23,19 +23,22 @@
 #
 # MYPY_llm_router_api is banked down from 580 by the round that closed the cost
 # layer, then to 531 by the round that brought the lint toolchain onto the
-# Python 3.14 release interpreter.  MYPY_llm_router_cli is banked down from 99
-# the same way; the old 99 held even though `llm-router config validate` reads
-# the dispatch table, which puts `core/api_types/` in its analysis graph: the
-# two optional vendor SDKs are ignored in `mypy.ini` and
-# `core/api_types/auth/google.py` reads its extra behind `TYPE_CHECKING`, so
-# the package reports the same number whether the extras are installed (a
-# checkout with `requirements-aws.txt` / `requirements-google.txt`) or not
-# (the CI lint job).
+# Python 3.14 release interpreter, then to 178 by the annotation round that
+# paid off every no-untyped-def and type-arg debt in the package (the ratchet
+# now holds only the "true" errors: no-any-return, assignment, union-attr,
+# index and friends).  MYPY_llm_router_cli followed the same road, 99 → 24,
+# since the cli pulls the api package into its analysis graph.  The old cli
+# 99 held even though `llm-router config validate` reads the dispatch table,
+# which puts `core/api_types/` in its analysis graph: the two optional vendor
+# SDKs are ignored in `mypy.ini` and `core/api_types/auth/google.py` reads its
+# extra behind `TYPE_CHECKING`, so the package reports the same number whether
+# the extras are installed (a checkout with `requirements-aws.txt` /
+# `requirements-google.txt`) or not (the CI lint job).
 BANDIT_llm_router_api=10
 BANDIT_llm_router_cli=17
 BANDIT_llm_router_lib=0
-MYPY_llm_router_api=529
-MYPY_llm_router_cli=84
+MYPY_llm_router_api=178
+MYPY_llm_router_cli=24
 MYPY_llm_router_lib=0
 PYLINT_llm_router_api=10
 PYLINT_llm_router_cli=2
