@@ -14,7 +14,7 @@ import contextlib
 
 from enum import Enum, auto
 from requests import Response
-from typing import Callable, Dict, Any, Iterator, Optional
+from typing import Callable, Dict, Any, Iterator, List, Optional
 
 from llm_router_api.base.constants_base import OPENAI_COMPATIBLE_PROVIDERS
 from llm_router_api.core.api_types.bedrock import BedrockConverters
@@ -33,6 +33,7 @@ from llm_router_api.core.errors import (
     connection_error_code,
     sanitize_error_message,
 )
+from llm_router_api.core.model_handler import ApiModel
 
 
 def _request_error_message(exc: Exception) -> str:
@@ -241,7 +242,12 @@ class StreamHandler:
 
     @staticmethod
     @contextlib.contextmanager
-    def _model_unsetter(endpoint, payload, api_model_provider, options):
+    def _model_unsetter(
+        endpoint: Any,
+        payload: Dict[str, Any],
+        api_model_provider: ApiModel,
+        options: Optional[Dict[str, Any]],
+    ) -> Iterator[None]:
         """
         Guarantees that ``endpoint.unset_model`` is called exactly once,
         regardless of how the surrounding generator exits.
@@ -278,7 +284,9 @@ class StreamHandler:
             logger.error("Provider request failed: %s", _request_error_message(exc))
 
     @staticmethod
-    def _force_iter_openai(force_text: str, api_model_provider) -> Iterator[bytes]:
+    def _force_iter_openai(
+        force_text: str, api_model_provider: ApiModel
+    ) -> Iterator[bytes]:
         """
         Generates a single forced chunk followed by a DONE marker for
         OpenAI‑style (SSE) streams.  This format is also compatible with
@@ -306,7 +314,9 @@ class StreamHandler:
         return _iter()
 
     @staticmethod
-    def _force_iter_lmstudio(force_text: str, api_model_provider) -> Iterator[bytes]:
+    def _force_iter_lmstudio(
+        force_text: str, api_model_provider: ApiModel
+    ) -> Iterator[bytes]:
         """
         Generates forced chunks in LM Studio *native* SSE format:
         - first chunk includes delta.role="assistant" and delta.content
@@ -361,7 +371,7 @@ class StreamHandler:
         return _iter()
 
     def _force_iter_ollama(
-        self, force_text: str, api_model_provider
+        self, force_text: str, api_model_provider: ApiModel
     ) -> Iterator[bytes]:
         """
         Generates forced chunks for Ollama‑style NDJSON streams.
@@ -440,8 +450,8 @@ class StreamHandler:
         url: str,
         payload: Dict[str, Any],
         headers: Dict[str, Any],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         options: Optional[Dict[str, Any]],
         sse_rewriter: Optional[
             Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]
@@ -481,8 +491,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -525,8 +535,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -562,8 +572,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -599,8 +609,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -626,8 +636,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -703,8 +713,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -733,8 +743,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -771,8 +781,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -891,8 +901,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -1022,13 +1032,15 @@ class StreamHandler:
 
     @staticmethod
     def _passthrough_stream(
-        method,
-        url,
-        endpoint,
-        payload,
-        headers,
-        api_model_provider=None,
-        sse_rewriter=None,
+        method: str,
+        url: str,
+        endpoint: Any,
+        payload: Dict[str, Any],
+        headers: Dict[str, Any],
+        api_model_provider: Optional[ApiModel] = None,
+        sse_rewriter: Optional[
+            Callable[[Dict[str, Any]], Optional[Dict[str, Any]]]
+        ] = None,
     ) -> Iterator[bytes]:
         resp = _open_stream(
             endpoint, method, url, payload, headers, api_model_provider
@@ -1052,8 +1064,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -1100,8 +1112,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -1200,8 +1212,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -1380,8 +1392,8 @@ class StreamHandler:
         method: str,
         headers: Dict[str, Any],
         options: Optional[Dict[str, Any]],
-        endpoint,
-        api_model_provider,
+        endpoint: Any,
+        api_model_provider: ApiModel,
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
@@ -1497,7 +1509,8 @@ class StreamHandler:
         delta: str,
         done: bool = False,
         usage: Optional[Dict[str, int]] = None,
-        api_model_provider=None,
+        *,
+        api_model_provider: ApiModel,
     ) -> bytes:
         """
         Build a single Ollama‑compatible NDJSON line.
@@ -1526,7 +1539,7 @@ class StreamHandler:
         return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
 
     def _parse_ollama_stream(
-        self, response: Response, api_model_provider
+        self, response: Response, api_model_provider: ApiModel
     ) -> Iterator[bytes]:
         """
         Convert an OpenAI‑style SSE/NDJSON stream into Ollama NDJSON chunks.
@@ -1651,7 +1664,7 @@ class StreamHandler:
 
     @staticmethod
     def resolve_stream_type(
-        endpoint_ep_types: list, api_model_provider
+        endpoint_ep_types: List[str], api_model_provider: ApiModel
     ) -> Optional[StreamConversion]:
         """
         Determine which streaming conversion should be applied.
