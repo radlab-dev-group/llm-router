@@ -93,8 +93,10 @@ class GenerateLabelModelTest(BaseEndpointTest):
         "model_name": "google/gemma-3-12b-it",
         "language": "pl",
         "texts": [
-            "Nowe smartfony z większą baterią i szybszym ładowaniem trafiają na rynek.",
-            "Firma ogłosiła premierę kolejnej generacji swoich aparatów fotograficznych.",
+            "Nowe smartfony z większą baterią i szybszym ładowaniem "
+            "trafiają na rynek.",
+            "Firma ogłosiła premierę kolejnej generacji "
+            "swoich aparatów fotograficznych.",
             "Technologiczny gigant zaprezentował nową linię laptopów o niższej cenie.",
         ],
         "temperature": 0.2,
