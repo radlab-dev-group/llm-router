@@ -18,7 +18,7 @@ openai>=1.10.0
 litellm>=1.113.3
 
 # Haystack
-haystack-ai>=2.0.0
+haystack-ai>=3.3.0
 
 langfuse
 haystack-ai
