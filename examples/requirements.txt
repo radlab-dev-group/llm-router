@@ -1,7 +1,7 @@
 # Required dependencies to run examples
 
 # LlamaIndex
-llama-index>=0.10.0
+llama-index>=0.14.25
 llama-index-llms-openai>=0.1.0
 llama-index-embeddings-openai>=0.1.0
 
