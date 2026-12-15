@@ -68,7 +68,7 @@ class RedisKeyStore(KeyStoreInterface):
         """
         return f"{self._prefix}:index:{key_index}"
 
-    def _read_record(self, key_id: str) -> Optional[dict]:
+    def _read_record(self, key_id: str) -> Optional[Dict[str, Any]]:
         """
         Raw record for *key_id*, with no ``is_active`` filtering.
 
@@ -84,7 +84,7 @@ class RedisKeyStore(KeyStoreInterface):
 
         Returns
         -------
-        Optional[dict]
+        Optional[Dict[str, Any]]
             The stored record, or ``None`` when absent or not a JSON object.
         """
 
@@ -98,10 +98,10 @@ class RedisKeyStore(KeyStoreInterface):
         return record if isinstance(record, dict) else None
 
     # -- sync wrappers (inherit _run_async from base class) ---------------
-    def get_key_by_hash_sync(self, key_hash: str) -> Optional[dict]:
+    def get_key_by_hash_sync(self, key_hash: str) -> Optional[Dict[str, Any]]:
         return self._run_async(self.get_key_by_hash(key_hash))
 
-    async def get_key_by_plain(self, key_plain: str) -> Optional[dict]:
+    async def get_key_by_plain(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Look up a key record by its plaintext key.
 
@@ -151,14 +151,14 @@ class RedisKeyStore(KeyStoreInterface):
                 break
         return None
 
-    def get_key_by_plain_sync(self, key_plain: str) -> Optional[dict]:
+    def get_key_by_plain_sync(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Run the async get_key_by_plain coroutine on the event loop.
         """
 
         return self._run_async(self.get_key_by_plain(key_plain))
 
-    async def get_key_by_hash(self, key_hash: str) -> Optional[dict]:
+    async def get_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
         # Scan all keys looking for a matching hash (skip reverse-index keys)
         cursor = 0
         while True:
@@ -179,7 +179,7 @@ class RedisKeyStore(KeyStoreInterface):
                 break
         return None
 
-    async def get_key_by_id(self, key_id: str) -> Optional[dict]:
+    async def get_key_by_id(self, key_id: str) -> Optional[Dict[str, Any]]:
         raw = self._redis.get(self._key(key_id))
         if not raw:
             return None
@@ -188,7 +188,7 @@ class RedisKeyStore(KeyStoreInterface):
             return None
         return record
 
-    async def create_key(self, record: dict) -> str:
+    async def create_key(self, record: Dict[str, Any]) -> str:
         record = dict(record)  # prevent mutating caller's dict
         key_plain: str = record.pop("key_plain")
         key_hash = bcrypt.hashpw(

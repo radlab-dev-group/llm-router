@@ -12,7 +12,7 @@ import redis
 import secrets
 import asyncio
 
-from typing import List, Optional
+from typing import Any, Coroutine, Dict, List, Optional
 
 from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
 
@@ -59,7 +59,7 @@ class RedisKeyStoreCache(KeyStoreInterface):
         self._redis.delete(self._cache_key_for_hash(key_hash))
 
     @staticmethod
-    def _record_to_dict(record: dict) -> str:
+    def _record_to_dict(record: Dict[str, Any]) -> str:
         """
         Serialize record to JSON string for Redis storage.
         """
@@ -75,7 +75,7 @@ class RedisKeyStoreCache(KeyStoreInterface):
 
     # -- sync helpers ----------------------------------------------
     @staticmethod
-    def _run_async(coro):
+    def _run_async(coro: Coroutine[Any, Any, Any]) -> Any:
         """
         Run an async coroutine from a synchronous context.
         """
@@ -88,11 +88,11 @@ class RedisKeyStoreCache(KeyStoreInterface):
             return asyncio.run_coroutine_threadsafe(coro, loop).result()
         return asyncio.run(coro)
 
-    def get_key_by_hash_sync(self, key_hash: str) -> Optional[dict]:
+    def get_key_by_hash_sync(self, key_hash: str) -> Optional[Dict[str, Any]]:
         return self._run_async(self.get_key_by_hash(key_hash))
 
     # -- KeyStoreInterface ------------------------------------------------------
-    async def get_key_by_hash(self, key_hash: str) -> Optional[dict]:
+    async def get_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
         cache_key = self._cache_key_for_hash(key_hash)
 
         if self._redis is not None:
@@ -105,7 +105,7 @@ class RedisKeyStoreCache(KeyStoreInterface):
             self._set_with_jitter(cache_key, self._record_to_dict(record))
         return record
 
-    async def get_key_by_id(self, key_id: str) -> Optional[dict]:
+    async def get_key_by_id(self, key_id: str) -> Optional[Dict[str, Any]]:
         cache_key = self._cache_key_for_id(key_id)
 
         if self._redis is not None:
@@ -118,7 +118,7 @@ class RedisKeyStoreCache(KeyStoreInterface):
             self._set_with_jitter(cache_key, self._record_to_dict(record))
         return record
 
-    async def create_key(self, record: dict) -> str:
+    async def create_key(self, record: Dict[str, Any]) -> str:
         result = await self._backend.create_key(record)
         # Invalidate caches after write
         if "key_id" in record:
@@ -139,7 +139,7 @@ class RedisKeyStoreCache(KeyStoreInterface):
         if old:
             self._invalidate(key_id, old.get("key_hash", ""))
 
-    async def list_keys(self) -> List[dict]:
+    async def list_keys(self) -> List[Dict[str, Any]]:
         return await self._backend.list_keys()
 
     async def disable_key(self, key_id: str) -> None:
@@ -176,13 +176,13 @@ class RedisKeyStoreCache(KeyStoreInterface):
         if old:
             self._invalidate(key_id, old.get("key_hash", ""))
 
-    async def get_key_by_plain(self, key_plain: str) -> Optional[dict]:
+    async def get_key_by_plain(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Delegate plaintext lookup to backend — cannot be cached (random bcrypt salts).
         """
         return await self._backend.get_key_by_plain(key_plain)
 
-    def get_key_by_plain_sync(self, key_plain: str) -> Optional[dict]:
+    def get_key_by_plain_sync(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Sync version of :meth:`get_key_by_plain`.
         """

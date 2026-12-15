@@ -33,7 +33,7 @@ import asyncio
 import logging as _logging
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from llm_router_api.core.auth.key_generator import bcrypt_password
 from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
@@ -53,7 +53,7 @@ class MemoryKeyStore(KeyStoreInterface):
     """
 
     def __init__(self, seed_file: Optional[str] = None) -> None:
-        self._keys: Dict[str, dict] = {}
+        self._keys: Dict[str, Dict[str, Any]] = {}
         self._by_hash: Dict[str, str] = {}  # bcrypt hash → key_id
         self._by_sha256: Dict[str, str] = (
             {}
@@ -64,7 +64,7 @@ class MemoryKeyStore(KeyStoreInterface):
 
     # -- seed loading ------------------------------
     @staticmethod
-    def _load_seeds(seed_file: str) -> List[dict]:
+    def _load_seeds(seed_file: str) -> List[Dict[str, Any]]:
         """
         Load key seed records from a JSON file.
 
@@ -158,7 +158,7 @@ class MemoryKeyStore(KeyStoreInterface):
         """
         path = Path(seed_file).expanduser()
         path.parent.mkdir(parents=True, exist_ok=True)
-        out: List[dict] = [
+        out: List[Dict[str, Any]] = [
             {
                 "key_id": rec["key_id"],
                 "key_hash": rec.get("key_hash"),
@@ -181,7 +181,7 @@ class MemoryKeyStore(KeyStoreInterface):
         path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
 
     # -- lookups ----------------------------------------------------------------
-    async def get_key_by_hash(self, key_hash: str) -> Optional[dict]:
+    async def get_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
         key_id = self._by_hash.get(key_hash)
         if key_id is None:
             return None
@@ -190,16 +190,16 @@ class MemoryKeyStore(KeyStoreInterface):
             return None
         return record
 
-    def get_key_by_hash_sync(self, key_hash: str) -> Optional[dict]:
+    def get_key_by_hash_sync(self, key_hash: str) -> Optional[Dict[str, Any]]:
         return asyncio.run(self.get_key_by_hash(key_hash))
 
-    async def get_key_by_id(self, key_id: str) -> Optional[dict]:
+    async def get_key_by_id(self, key_id: str) -> Optional[Dict[str, Any]]:
         record = self._keys.get(key_id)
         if record and not record.get("is_active"):
             return None
         return record
 
-    async def get_key_by_plain(self, key_plain: str) -> Optional[dict]:
+    async def get_key_by_plain(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Look up a key record by its **plaintext** key.
 
@@ -232,7 +232,7 @@ class MemoryKeyStore(KeyStoreInterface):
         logger.info("get_key_by_plain: MATCH (id=%s)", key_id[:8])
         return record
 
-    def get_key_by_plain_sync(self, key_plain: str) -> Optional[dict]:
+    def get_key_by_plain_sync(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Synchronous version of :meth:`get_key_by_plain`.
         """
@@ -247,7 +247,7 @@ class MemoryKeyStore(KeyStoreInterface):
         return self._run_async(self.get_key_by_plain(key_plain))
 
     # -- mutations --------------------------------------------------------------
-    async def create_key(self, record: dict) -> str:
+    async def create_key(self, record: Dict[str, Any]) -> str:
         record = dict(record)  # prevent mutating caller's dict
         key_plain: str = record.pop("key_plain")
         key_hash = bcrypt.hashpw(
@@ -379,7 +379,7 @@ class MemoryKeyStore(KeyStoreInterface):
         if self._seed_file:
             self._persist_seeds(self._seed_file)
 
-    async def list_keys(self) -> List[dict]:
+    async def list_keys(self) -> List[Dict[str, Any]]:
         # Note: ``key_plain`` is intentionally NOT exposed — the plaintext is
         # never retained, so there is nothing to "reveal".
         return [

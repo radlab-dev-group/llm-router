@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import secrets
 
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from llm_router_api.base.constants import LLM_ROUTER_AUTH_REDIS_PROTOCOL
 from llm_router_api.core.auth.key_store.memory import MemoryKeyStore
@@ -33,7 +33,7 @@ except ImportError:
     pass
 
 
-def _make_shared_redis_client(kwargs: dict) -> Optional[redis.Redis]:
+def _make_shared_redis_client(kwargs: Dict[str, Any]) -> Optional[redis.Redis]:
     """
     Return a single ``redis.Redis`` instance shared between store and cache.
 
@@ -77,7 +77,7 @@ def _make_shared_redis_client(kwargs: dict) -> Optional[redis.Redis]:
 
 def create_key_store(
     store_type: str = "memory",
-    **kwargs,
+    **kwargs: Any,
 ) -> Tuple[KeyStoreInterface, Optional[redis.Redis]]:
     """
     Create a key store instance.

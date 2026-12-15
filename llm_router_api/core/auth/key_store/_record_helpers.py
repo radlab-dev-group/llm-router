@@ -63,7 +63,7 @@ DEFAULT_RECORD_FIELDS = {
 }
 
 
-def build_key_record(raw: dict) -> Dict:
+def build_key_record(raw: Dict[str, Any]) -> Dict[str, Any]:
     """
     Normalize a raw key record into the standard ApiKeyRecord shape.
 

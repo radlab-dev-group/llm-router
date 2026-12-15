@@ -20,6 +20,7 @@ import os
 import time
 import uuid
 import bcrypt
+import redis
 
 import logging
 
@@ -55,10 +56,10 @@ class VaultKeyStore(KeyStoreInterface):
             "/var/run/secrets/kubernetes.io/serviceaccount/token"
         ),
         k8s_review_path: str = "/kubernetes/review",
-        redis_client=None,
+        redis_client: Optional[redis.Redis] = None,
         cache_ttl: int = 300,
         cache_jitter: int = 60,
-        _no_internal_cache=False,
+        _no_internal_cache: bool = False,
     ) -> None:
         self._addr = addr.rstrip("/")
         self._mount_path = mount_path.rstrip("/")
@@ -252,7 +253,7 @@ class VaultKeyStore(KeyStoreInterface):
             raise ValueError(f"Unsupported Vault auth method: {auth_method}")
 
     # -- sync wrappers (inherit _run_async from base class) ---------------
-    def get_key_by_hash_sync(self, key_hash: str) -> Optional[dict]:
+    def get_key_by_hash_sync(self, key_hash: str) -> Optional[Dict[str, Any]]:
         return self._run_async(self._wrapped.get_key_by_hash(key_hash))
 
     def _index_key(self, key_index: str) -> str:
@@ -262,7 +263,7 @@ class VaultKeyStore(KeyStoreInterface):
 
         return f"auth:key:idx:{key_index}"
 
-    async def get_key_by_plain(self, key_plain: str) -> Optional[dict]:
+    async def get_key_by_plain(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Look up a key record by its plaintext key using bcrypt.checkpw.
 
@@ -338,7 +339,7 @@ class VaultKeyStore(KeyStoreInterface):
                 continue
         return None
 
-    def get_key_by_plain_sync(self, key_plain: str) -> Optional[dict]:
+    def get_key_by_plain_sync(self, key_plain: str) -> Optional[Dict[str, Any]]:
         """
         Synchronous version of :meth:`get_key_by_plain`.
         """
@@ -346,7 +347,7 @@ class VaultKeyStore(KeyStoreInterface):
         return self._run_async(self.get_key_by_plain(key_plain))
 
     # -- KeyStoreInterface forwarding -------------------------------
-    async def get_key_by_hash(self, key_hash: str) -> Optional[dict]:
+    async def get_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
         # Forward to cache when available; fall back to full scan for direct use
         if self._wrapped is not self:
             return await self._wrapped.get_key_by_hash(key_hash)
@@ -387,7 +388,7 @@ class VaultKeyStore(KeyStoreInterface):
                 continue
         return None
 
-    async def get_key_by_id(self, key_id: str) -> Optional[dict]:
+    async def get_key_by_id(self, key_id: str) -> Optional[Dict[str, Any]]:
         # Forward to cache when available; fall back to direct read for direct use
         if self._wrapped is not self:
             return await self._wrapped.get_key_by_id(key_id)
@@ -400,7 +401,7 @@ class VaultKeyStore(KeyStoreInterface):
             return None
         return self._public_record(key_id, record)
 
-    async def create_key(self, record: dict) -> str:
+    async def create_key(self, record: Dict[str, Any]) -> str:
         # The vault write goes directly to vault (backend), cache invalidated afterwards
         record = dict(record)  # prevent mutating caller's dict
         key_plain = record.pop("key_plain")
@@ -535,7 +536,7 @@ class VaultKeyStore(KeyStoreInterface):
                 return
             raise
 
-    async def list_keys(self) -> List[dict]:
+    async def list_keys(self) -> List[Dict[str, Any]]:
         """
         List all keys under the mount path, including disabled ones.
         """
