@@ -1,0 +1,29 @@
+# Dependabot watches the three things that go stale without a human touching
+# them: the workflow actions, the Python requirements, and the Docker base
+# image.  Schedules are weekly with small limits — a flood of bump PRs is noise
+# this repo cannot review.
+#
+# Caveat for the pip ecosystem: `requirements.lock` is machine-generated
+# (`scripts/generate-lock.sh` resolves it), so a Dependabot PR against it is a
+# reminder to regenerate, not something to merge as-is; the runtime files
+# (`requirements.txt` and friends) are the ones edited by hand.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

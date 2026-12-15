@@ -10,7 +10,7 @@ both locally. Every statement below describes the workflows in
 
 | Workflow | File | Trigger | Runs |
 |---|---|---|---|
-| **Tests** | `.github/workflows/test.yml` | `pull_request`, `push` to `main` | `tests` + `coverage` + `lint` + `version-consistency` |
+| **Tests** | `.github/workflows/test.yml` | `pull_request`, `push` to `main` | `tests` + `coverage` + `lint` + `version-consistency` + `container-smoke` |
 | **Build (Docker + PyPI)** | `.github/workflows/build.yml` | `push` of any tag | the same four gates, then `docker` and `pypi` (both `needs` all four) |
 
 A tag push therefore re-runs every PR check before publishing anything: an
@@ -38,7 +38,9 @@ entry with `gating: false` reports failure without blocking
 (`continue-on-error`).
 
 The manual smoke scripts under `examples/integration/` are **not** part of this:
-they require a live router, so nothing here runs them.
+they require a live router.  The `container-smoke` job below starts one, but
+nothing drives those scripts against it — they remain the natural next step
+for the image test.
 
 ### Coverage (`_Coverage` — `coverage.yml`)
 
@@ -59,6 +61,14 @@ plumbing is configured, so the floor covers in-process execution only.
   `pyproject.toml`). This is a hard gate: the tree must be formatted.
 - `static-analysis`: a `mypy | pylint | bandit` matrix, each enforced through
   `scripts/lint-gate.sh` (see the ratchet below).
+- `helm`: `helm lint` + `helm template` over the chart, plus one assertion
+  that ties the rendering to the version source: the rendered Deployment must
+  pull `quay.io/radlab/llm-router:<.version>`. The chart had no validation
+  job, which is how chart regressions reached `main` before.
+- `pip-audit`: audits `requirements.lock` — the exact version set the Docker
+  image installs — against the advisory databases, without installing
+  anything.  A known-vulnerable pin fails the build; paying it down means
+  regenerating the lock (`scripts/generate-lock.sh`).
 
 ### Version consistency (`_Version Consistency` — `version-consistency.yml`)
 
@@ -74,6 +84,14 @@ commits the fix back onto the branch, so a version bump never has to remember
 the chart — the gate finds the drift and the bot pays it. On tag pushes
 nothing is committed (a commit made after a tag exists is not *in* the tag), so
 the comparison stays strict there and drift fails the release.
+
+### Container smoke (`_Container Smoke` — `container-smoke.yml`)
+
+`scripts/container-smoke.sh` builds the Docker image, starts it and probes
+`/health`, `/api/ping` and `/v1/models` — the endpoints that answer without
+any model or provider behind them.  Before this job the image was built but
+never *run* before being pushed, so a broken `Dockerfile` was caught by the
+release build only.  A failing probe dumps the container log before teardown.
 
 ### Docker and PyPI (`docker.yml`, `pypi.yml`)
 
@@ -188,14 +206,9 @@ commits it back, so bumping `.version` alone is enough before the merge. Step
 Things that look like they should be in CI and are not. Listed so nobody assumes
 coverage where there is none:
 
-- **No container-image test.** The image is built but never started or smoke
-  tested; a broken `Dockerfile` is caught by the build step only.
-- **No Helm validation.** No `helm lint` / `helm template` job, which is why the
-  chart regressions reported in the code review (an unrendered `image.tag`
-  template, an `appVersion` three releases behind) reached `main`.
-  `version-consistency` now covers the version half of that, not the rendering.
-- **No dependency review / Dependabot**, and no vulnerability scanner beyond
-  `bandit` (which reads source, not the dependency tree).
+- **The example scripts still need a human.** The `container-smoke` job starts
+  a live router, but nothing drives `examples/integration/smoke_*` against it;
+  they are run by hand today.
 - **No publish dry-run**: `twine upload` and `docker push` are the first time an
   artifact is exercised.
 - **Subprocess coverage** is not collected (see the coverage job above).
