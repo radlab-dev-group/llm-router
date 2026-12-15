@@ -1,21 +1,18 @@
 """
-Unit tests for :mod:`llm_router_api.base.const_global` and
+Unit tests for
 :mod:`llm_router_api.base.constants_base`.
 
-Both modules are pure constants (no I/O), so the tests pin the contract
+The module is pure constants (no I/O), so the tests pin the contract
 other packages rely on: the environment‑variable prefix, the load‑balancing
 strategy identifiers and the provider name lists.
 """
 
 from __future__ import annotations
 
-import importlib
 import os
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
-from llm_router_api.base import const_global  # noqa: E402
 from llm_router_api.base.constants_base import (  # noqa: E402
     ALL_PROVIDERS,
     BalanceStrategies,
@@ -24,22 +21,6 @@ from llm_router_api.base.constants_base import (  # noqa: E402
     POSSIBLE_BALANCE_STRATEGIES,
     _DontChangeMe,
 )
-
-
-class TestConstGlobal:
-    def test_is_cli_command_defaults_to_false(self):
-        # The REST API process runs with CLI mode disabled; the CLI entry
-        # point flips this flag before importing the router modules.  The flag
-        # lives in a shared module, and collecting ``llm_router_cli`` in the
-        # same pytest session (as a combined api+lib+cli run does) imports
-        # ``llm_router_cli.cli`` and flips it at import time — so reload the
-        # module to assert its own default, then restore the session value.
-        original = const_global.IS_CLI_COMMAND
-        try:
-            importlib.reload(const_global)
-            assert const_global.IS_CLI_COMMAND is False
-        finally:
-            const_global.IS_CLI_COMMAND = original
 
 
 class TestEnvPrefix:

@@ -32,6 +32,7 @@ from llm_router_api.endpoints.endpoint_i import EndpointI
 from llm_router_api.register.auto_loader import EndpointAutoLoader
 from llm_router_api.register.register import FlaskEndpointRegistrar
 from llm_router_api.base.constants import (
+    verify_startup_config,
     DEFAULT_API_PREFIX,
     MAX_REQUEST_BODY_SIZE,
     REST_API_LOG_LEVEL,
@@ -205,7 +206,16 @@ class FlaskEngine:
         ------
         RuntimeError
             If endpoint registration fails for any reason.
+        ValueError
+            If the startup configuration checks
+            (:func:`~llm_router_api.base.constants.verify_startup_config`)
+            find an invalid environment.
         """
+        # The startup checks used to run at import time of ``constants.py``;
+        # they run here instead, so every server path validates and every
+        # other import of the router needs no environment set up.
+        verify_startup_config()
+
         flask_app = Flask(__name__)
         flask_app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BODY_SIZE
 

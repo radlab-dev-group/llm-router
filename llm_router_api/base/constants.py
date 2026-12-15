@@ -4,8 +4,10 @@ Constants and configuration for the llm‑router service.
 All values are loaded from environment variables, allowing the deployment
 environment to control behaviour without code changes.  The module groups the
 settings by purpose (paths, server, Redis, masking, guardrails, plugins, etc.)
-and validates the configuration at import time via the ``_StartAppVerificator``
-class.
+and validates the configuration via ``_StartAppVerificator``; the checks run
+when the server is built (:func:`verify_startup_config`, called by
+:meth:`~llm_router_api.core.engine.FlaskEngine.prepare_flask_app`), not at
+import time — a bare ``import`` of this module needs no environment set up.
 """
 
 import os
@@ -14,7 +16,6 @@ from typing import List, Optional
 
 from rdl_ml_utils.utils.env import bool_env_value
 
-from llm_router_api.base.const_global import IS_CLI_COMMAND
 from llm_router_api.base.constants_base import (
     _DontChangeMe,
     POSSIBLE_BALANCE_STRATEGIES,
@@ -640,7 +641,7 @@ LB_HOST_PIN_TTL_SECONDS = int(
 
 class _StartAppVerificator:
     """
-    Validate configuration at import time.
+    Validate the startup configuration.
 
         The ``dont_run_if_something_is_wrong`` method raises informative
         exceptions when required environment variables are missing or contain
@@ -758,7 +759,7 @@ class _StartAppVerificator:
 
         self.__verify_utils_plugins_langchain_rag()
 
-    def dont_run_if_something_is_wrong(self):
+    def dont_run_if_something_is_wrong(self) -> None:
         """
         Verify all startup assumptions and the plugins system.
 
@@ -773,5 +774,14 @@ class _StartAppVerificator:
         self.__verify_utils_plugins()
 
 
-if not IS_CLI_COMMAND:
+def verify_startup_config() -> None:
+    """
+    Run the startup configuration checks.
+
+    Called by :meth:`~llm_router_api.core.engine.FlaskEngine.prepare_flask_app`
+    — every server path (``rest_api``, gunicorn, waitress, embedded engines)
+    passes through it, so validation used to sit at import time of *this*
+    module and any import of it (CLI, tests, examples) required
+    ``LLM_ROUTER_MINIMUM=1`` in the environment.
+    """
     _StartAppVerificator().dont_run_if_something_is_wrong()

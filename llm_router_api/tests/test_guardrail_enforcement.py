@@ -15,7 +15,6 @@ import os
 from typing import Dict, Any, Tuple
 from unittest import mock
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 import pytest

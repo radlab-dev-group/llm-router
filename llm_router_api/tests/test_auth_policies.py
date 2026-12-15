@@ -11,7 +11,6 @@ from __future__ import annotations
 import os
 import time
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 
 from llm_router_api.core.auth.policies.engine import PermissionEngine
 from llm_router_api.core.auth.policies.model import EndpointPolicy

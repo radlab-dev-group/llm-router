@@ -1,8 +1,9 @@
 # Environment Variables
 
 All environment variables share the `LLM_ROUTER_` prefix. They are loaded from `os.environ` in [
-`llm_router_api/base/constants.py`](llm_router_api/base/constants.py) at import time and validated by
-`_StartAppVerificator`.
+`llm_router_api/base/constants.py`](llm_router_api/base/constants.py); the configuration is validated by
+`_StartAppVerificator` when the server is built (`verify_startup_config`, called from
+`FlaskEngine.prepare_flask_app`).
 
 ---
 
@@ -697,4 +698,4 @@ Rate limiting is always applied when authentication is enabled:
 
 The definitive list of all runtime environment variables is in the source code: [
 `llm_router_api/base/constants.py`](llm_router_api/base/constants.py). Each constant is loaded from `os.environ` with a
-documented default and validated at import time.
+documented default; the startup checks run from `verify_startup_config` when the server is built.
