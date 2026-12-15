@@ -8,7 +8,7 @@ post‑process the model’s response into a friendly JSON structure.
 
 from requests import Response
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, cast
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
 
@@ -37,7 +37,7 @@ class ConversationWithModel(EndpointWithHttpRequestI):
 
     REQUIRED_ARGS = GENAI_CONV_REQ_ARGS
     OPTIONAL_ARGS = GENAI_CONV_OPT_ARGS
-    SYSTEM_PROMPT_NAME = {
+    SYSTEM_PROMPT_NAME: Optional[Dict[str, Any]] = {
         "pl": "builtin/system/pl/chat-conversation-simple",
         "en": "builtin/system/en/chat-conversation-simple",
     }
@@ -87,7 +87,7 @@ class ConversationWithModel(EndpointWithHttpRequestI):
         Return the response preparation function.
         """
 
-        return self._prepare_response_function
+        return cast(Callable[..., Dict[str, Any]], self._prepare_response_function)
 
     @EP.require_params
     def prepare_payload(
@@ -111,7 +111,7 @@ class ConversationWithModel(EndpointWithHttpRequestI):
         Dict
             Normalised payload ready for HTTP forwarding.
         """
-        options = ConversationWithModelRequest(**params)
+        options = ConversationWithModelRequest(**(params or {}))
         _payload = options.model_dump()
         _payload["model"] = _payload["model_name"]
         _payload["messages"] = [
@@ -239,7 +239,7 @@ class ExtendedConversationWithModel(ConversationWithModel):
         Dict
             Normalised payload ready for the downstream model.
         """
-        options = ExtendedConversationWithModelRequest(**params)
+        options = ExtendedConversationWithModelRequest(**(params or {}))
         _payload = options.model_dump()
         _payload["model"] = _payload["model_name"]
         _payload["messages"] = [

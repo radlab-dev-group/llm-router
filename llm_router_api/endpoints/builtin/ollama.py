@@ -82,10 +82,10 @@ class OllamaEmbeddingsHandler(PassthroughI):
             A dictionary ready to be returned to the client in OpenAI‑compatible
             shape.
         """
-        response = response.json()
-        if "embeddings" not in response:
-            return OllamaConverters.FromOpenAI.convert_embedding(response=response)
-        return response
+        resp_json: Dict[str, Any] = response.json()
+        if "embeddings" not in resp_json:
+            return OllamaConverters.FromOpenAI.convert_embedding(response=resp_json)
+        return resp_json
 
 
 class OllamaHomeHandler(EndpointWithHttpRequestI):
@@ -198,7 +198,11 @@ class OllamaTagsHandler(EndpointWithHttpRequestI):
         self.direct_return = True
         return {
             "models": self._api_type_dispatcher.tags(
-                models_config=self._model_handler.list_active_models(),
+                models_config=(
+                    self._model_handler.list_active_models()
+                    if self._model_handler
+                    else {}
+                ),
                 merge_to_list=True,
             )
         }

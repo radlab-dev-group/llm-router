@@ -31,6 +31,7 @@ import datetime
 
 from copy import deepcopy
 from flask import current_app
+from requests import Response
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast
 
 from rdl_ml_utils.utils.logger import prepare_logger
@@ -548,12 +549,12 @@ class EndpointI(SecureEndpointI, abc.ABC):
     Supported HTTP methods for any endpoint.
     """
 
-    REQUIRED_ARGS: List[str] = []
+    REQUIRED_ARGS: Optional[List[str]] = []
     """
     Names of parameters that **must** be supplied by the client.
     """
 
-    OPTIONAL_ARGS: List[str] = []
+    OPTIONAL_ARGS: Optional[List[str]] = []
     """
     Names of parameters that are accepted but not required.
     """
@@ -1908,7 +1909,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         self,
         response: Any,
         api_model_provider: Optional[ApiModel] = None,
-    ) -> Any:
+    ) -> Optional[Dict[str, Any] | Response]:
         """
         Normalize an HTTP response object into a Python dictionary.
 
@@ -1952,13 +1953,16 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
             )
             # Do NOT raise: return the raw response (carrying ``status_code``)
             # so the dispatch layer can retry or surface the provider status.
-            return response
+            return cast(Optional[Dict[str, Any] | Response], response)
         try:
             if self._prepare_response_function is not None:
                 result = self._prepare_response_function(response)
             else:
                 result = response.json()
-            return self._restore_mcp_tool_identities(result)
+            return cast(
+                Optional[Dict[str, Any] | Response],
+                self._restore_mcp_tool_identities(result),
+            )
         except json.JSONDecodeError:
             provider_id = api_model_provider.id if api_model_provider else "unknown"
             self.logger.error(

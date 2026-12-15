@@ -10,7 +10,7 @@ import abc
 import datetime
 
 from requests import Response
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
 
@@ -46,7 +46,7 @@ class OpenAIResponseHandler(PassthroughI, abc.ABC):
             A dictionary ready to be returned to the client in OpenAI‑compatible
             shape.
         """
-        resp_json = response.json()
+        resp_json: Dict[str, Any] = response.json()
         if "message" in resp_json:
             return OpenAIConverters.FromOllama.convert(response=resp_json)
         if VertexAiConverters.is_gemini_chat_response(resp_json):
@@ -225,7 +225,7 @@ class OpenAIEmbeddingsHandler(PassthroughI):
             A dictionary ready to be returned to the client in OpenAI‑compatible
             shape.
         """
-        resp_json = response.json()
+        resp_json: Dict[str, Any] = response.json()
         if VertexAiConverters.is_gemini_embedding_response(resp_json):
             return VertexAiConverters.FromGemini.convert_embedding(
                 response=resp_json
@@ -283,7 +283,7 @@ class OpenAIEmbeddingsV1Handler(PassthroughI):
         Normalise the downstream embeddings response (Ollama or Vertex AI)
         into the OpenAI embeddings list format.
         """
-        resp_json = response.json()
+        resp_json: Dict[str, Any] = response.json()
         if VertexAiConverters.is_gemini_embedding_response(resp_json):
             return VertexAiConverters.FromGemini.convert_embedding(
                 response=resp_json
@@ -499,13 +499,16 @@ class OpenAIModelsHandler(PassthroughI):
             A list of model descriptors containing ``id``, ``object``, ``created``,
             and ``owned_by`` fields.
         """
-        _models_data = self._api_type_dispatcher.tags(
-            models_config=(
-                self._model_handler.list_active_models()
-                if self._model_handler
-                else {}
+        _models_data = cast(
+            List[Dict[str, Any]],
+            self._api_type_dispatcher.tags(
+                models_config=(
+                    self._model_handler.list_active_models()
+                    if self._model_handler
+                    else {}
+                ),
+                merge_to_list=True,
             ),
-            merge_to_list=True,
         )
         proper_models = []
         for m in _models_data:
