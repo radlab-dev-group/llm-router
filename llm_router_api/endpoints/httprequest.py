@@ -126,40 +126,45 @@ class HttpRequestExecutor:
         force_text: Optional[str] = None,
     ) -> Iterator[bytes]:
         """
-        Streams a response from an endpoint using the specified parameters and streaming type.
+        Streams a response from an endpoint using the specified parameters
+        and streaming type.
 
-        This function enables the dispatching of streaming requests to the appropriate handler
-        based on the provided `stream_type` and optional `force_text` override. Different
-        streaming conversions are supported, allowing for protocol translation or passthrough
-        streaming between various models and APIs. The function also finalizes the request
-        body, injects required headers, and prepares the full endpoint URL before processing
-        the request.
+        This function enables the dispatching of streaming requests to the
+        appropriate handler based on the provided `stream_type` and optional
+        `force_text` override. Different streaming conversions are supported,
+        allowing for protocol translation or passthrough streaming between
+        various models and APIs. The function also finalizes the request body,
+        injects required headers, and prepares the full endpoint URL before
+        processing the request.
 
         Parameters
         ----------
         ep_url : str
             The base endpoint URL to be used for the streaming request.
         params : Dict[str, Any]
-            A dictionary containing the request parameters used to build the request body.
+            A dictionary containing the request parameters used to build the
+            request body.
         api_model_provider : ApiModel
-            Specifies the model provider and its associated api_type, used for generating
-            headers and finalizing request data.
+            Specifies the model provider and its associated api_type, used
+            for generating headers and finalizing request data.
         options : Optional[Dict[str, Any]], optional
-            Additional options to customize the request, such as timeouts or retry configurations
-            (default is None).
+            Additional options to customize the request, such as timeouts or
+            retry configurations (default is None).
         stream_type : Optional["StreamConversion"], optional
-            Indicates the type of streaming conversion to apply. Determines whether to perform
-            protocol translations and specifies the appropriate handler method for the task
-            (default is None).
+            Indicates the type of streaming conversion to apply. Determines
+            whether to perform protocol translations and specifies the
+            appropriate handler method for the task (default is None).
         force_text : Optional[str], optional
-            When specified, forces the output to be treated as text for the requested streaming
-            conversion types. Primarily used for guardrail blocking scenarios (default is None).
+            When specified, forces the output to be treated as text for the
+            requested streaming conversion types. Primarily used for
+            guardrail blocking scenarios (default is None).
 
         Returns
         -------
         Iterator[bytes]
-            An iterator that streams the response in byte chunks from the designated handler based
-            on the `stream_type` or forced text context.
+            An iterator that streams the response in byte chunks from the
+            designated handler based on the `stream_type` or forced text
+            context.
         """
         self.logger.debug("Stream type: %s", stream_type)
 
