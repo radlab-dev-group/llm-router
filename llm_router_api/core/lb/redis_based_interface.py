@@ -162,7 +162,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
     def init_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Optional[str], bool]:
         """
@@ -178,7 +178,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         ----------
         model_name: str
             The logical name of the model (e.g., ``"gpt‑4"``).
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             A list of provider configuration dictionaries.
         options: Optional[dict], optional
             If ``options.get("random_choice")`` is true, the caller intends to
@@ -240,7 +240,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
 
         return f"host:{host_name}"
 
-    def _provider_field(self, provider: dict) -> str:
+    def _provider_field(self, provider: Dict[str, Any]) -> str:
         """
         Build the Redis hash field name that stores the chosen flag
         for a given provider.
@@ -277,7 +277,9 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
     # ----------------------------------------------------------------------
     # Helper methods
     # ----------------------------------------------------------------------
-    def _try_acquire(self, model_name: str, provider: Dict) -> Optional[Dict]:
+    def _try_acquire(
+        self, model_name: str, provider: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
         """
         Atomically try to acquire *provider* for *model_name*.
 
@@ -327,8 +329,8 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         return None
 
     def _try_acquire_random_provider(
-        self, model_name: str, redis_key: str, providers: List[Dict]
-    ) -> Optional[Dict]:
+        self, model_name: str, redis_key: str, providers: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Attempt to acquire a provider chosen at random.
 
@@ -345,14 +347,14 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         redis_key : str
             The Redis hash key associated with the model (e.g.,
             ``model:<name>``); kept for signature compatibility.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             A list of provider configuration dictionaries.  Each dictionary
             must contain sufficient information for :meth:`_provider_field`
             to generate a unique field name within the Redis hash.
 
         Returns
         -------
-        Optional[Dict]
+        Optional[Dict[str, Any]]
             The selected provider dictionary with an additional
             ``"__chosen_field"`` entry indicating the Redis hash field that
             was locked.  Returns ``None`` when no provider could be acquired
@@ -373,7 +375,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         return None
 
     def has_available_provider(
-        self, model_name: str, providers: List[Dict]
+        self, model_name: str, providers: List[Dict[str, Any]]
     ) -> Optional[bool]:
         """
         Ask the health monitor whether *model_name* can be served right now.
@@ -408,8 +410,8 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
             return None
 
     def _get_active_providers(
-        self, model_name: str, providers: List[Dict]
-    ) -> List[Dict]:
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
         """
         Retrieve the active providers restricted to the caller's shortlist.
 
@@ -428,13 +430,13 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         ----------
         model_name: str
             The logical name of the model.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             The candidate providers handed over by the caller. Only the ones
             that are also reported active are returned.
 
         Returns
         -------
-        List[Dict]
+        List[Dict[str, Any]]
             Configuration dictionaries of the active providers of *providers*.
         """
         if not providers:
@@ -446,7 +448,9 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         )
         return [p for p in active_providers if provider_id(p) in shortlisted]
 
-    def _initialize_providers(self, model_name: str, providers: List[Dict]) -> None:
+    def _initialize_providers(
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> None:
         """
         Ensure that the provider lock fields for *model_name* exist in Redis.
 
@@ -460,7 +464,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         ----------
         model_name : str
             The name of the model whose providers are being prepared.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             A list of provider configuration dictionaries.  Each dictionary must
             contain enough information for :meth:`_provider_field` to generate a
             unique field name.
@@ -518,7 +522,9 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
                     model_name=model_name, providers=providers
                 )
 
-    def _print_provider_status(self, redis_key: str, providers: List[Dict]) -> None:
+    def _print_provider_status(
+        self, redis_key: str, providers: List[Dict[str, Any]]
+    ) -> None:
         """
         Print the lock status of each provider stored in the Redis hash
         ``redis_key``.  Uses emojis for a quick visual cue:

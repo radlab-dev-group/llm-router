@@ -12,6 +12,8 @@ from contextvars import ContextVar
 
 from typing import Any, Dict, List, Optional, Type
 
+from requests import Response
+
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
 
 from llm_router_lib.data_models.builtin_utils import (
@@ -272,7 +274,9 @@ class TextListUtilityEndpoint(EndpointWithHttpRequestI):
         """
         raise NotImplementedError
 
-    def _prepare_response(self, responses: List[Any], contents: List[str]):
+    def _prepare_response(
+        self, responses: List[Any], contents: List[str]
+    ) -> Dict[str, Any]:
         """
         Collate the per‑text model outputs and report the elapsed time.
 
@@ -342,7 +346,7 @@ class GenerateQuestions(TextListUtilityEndpoint):
             "##QUESTION_NUM_STR##": f"{payload['number_of_questions']} question(s)",
         }
 
-    def _build_results(self, raw_texts: List[str], contents: List[str]):
+    def _build_results(self, raw_texts: List[str], contents: List[str]) -> List[Any]:
         """Post‑process the raw per‑text outputs into the final question lists."""
         questions: List[List[str]] = []
         for raw in raw_texts:
@@ -385,7 +389,7 @@ class GenerateQuestions(TextListUtilityEndpoint):
         return proper_texts_questions
 
     @staticmethod
-    def _remove_enumeration_from_question(question_str: str):
+    def _remove_enumeration_from_question(question_str: str) -> str:
         """Drop a leading ``1.``‑style enumeration prefix from a question."""
         question_str = question_str.strip()
         dot_pos = question_str.find(".")
@@ -463,7 +467,7 @@ class Polarity3c(TextListUtilityEndpoint):
             return match.group(1)
         return cleaned
 
-    def _build_results(self, raw_texts: List[str], contents: List[str]):
+    def _build_results(self, raw_texts: List[str], contents: List[str]) -> List[Any]:
         """Pair each original text with its detected polarity."""
         return [
             {"original": orig_text, "polarity": self._extract_polarity(raw)}
@@ -507,7 +511,7 @@ class Translate(TextListUtilityEndpoint):
             ep_name=ep_name,
         )
 
-    def _build_results(self, raw_texts: List[str], contents: List[str]):
+    def _build_results(self, raw_texts: List[str], contents: List[str]) -> List[Any]:
         """Pair each original text with its translation."""
         return [
             {"original": orig_text, "translated": raw}
@@ -551,7 +555,7 @@ class SimplifyText(TextListUtilityEndpoint):
             ep_name=ep_name,
         )
 
-    def _build_results(self, raw_texts: List[str], contents: List[str]):
+    def _build_results(self, raw_texts: List[str], contents: List[str]) -> List[Any]:
         """Return the simplified versions of the original texts."""
         return list(raw_texts)
 
@@ -623,7 +627,7 @@ class GenerateArticleFromText(EndpointWithHttpRequestI):
         ]
         return _payload
 
-    def __prepare_response_function(self, response):
+    def __prepare_response_function(self, response: Response) -> Dict[str, Any]:
         """
         Extract the generated article text and report processing time.
 
@@ -945,7 +949,7 @@ class GenerativeAnswer(GenerateArticleFromText):
 
         return _payload
 
-    def __prepare_response_function(self, response):
+    def __prepare_response_function(self, response: Response) -> Dict[str, Any]:
         """
         Return the answer extracted from the model’s response.
 
@@ -1103,7 +1107,7 @@ class RewriteQuery(GenerateArticleFromText):
         )
         return payload
 
-    def __prepare_response_function(self, response):
+    def __prepare_response_function(self, response: Response) -> Dict[str, Any]:
         _, _, answer = self._get_choices_from_response(response=response)
         if not isinstance(answer, str) or not answer.strip():
             raise ValueError("The model returned an empty rewritten query")
@@ -1254,7 +1258,7 @@ class GenerateLabel(EndpointWithHttpRequestI):
 
         return label.strip()
 
-    def __prepare_response_function(self, response):
+    def __prepare_response_function(self, response: Response) -> Dict[str, Any]:
         """
         Extract the generated category label and report processing time.
 
