@@ -346,7 +346,7 @@ def test_apply_default_env_sets_defaults_without_overriding(monkeypatch):
 
     apply_default_env()
 
-    assert os.environ["LLM_ROUTER_IN_DEBUG"] == "1"
+    assert os.environ["LLM_ROUTER_IN_DEBUG"] == "0"
     # User's shell always wins over the mirrored defaults.
     assert os.environ["LLM_ROUTER_BALANCE_STRATEGY"] == "weighted"
     # Spot-check that the mirrored set matches the production script.

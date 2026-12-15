@@ -9,7 +9,6 @@ when available, and fall back to ``None`` otherwise — never fake values like
 
 import os
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 from typing import Any, Dict, List  # noqa: E402

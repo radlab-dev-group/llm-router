@@ -27,8 +27,6 @@ from typing import Dict, List, Set, Tuple
 
 import pytest
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
-
 DASHBOARD = (
     Path(__file__).resolve().parents[2]
     / "resources"

@@ -17,7 +17,6 @@ import os
 import time
 from typing import Any, Dict, List
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 import pytest  # noqa: E402

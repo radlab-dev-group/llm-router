@@ -34,8 +34,8 @@
 BANDIT_llm_router_api=10
 BANDIT_llm_router_cli=17
 BANDIT_llm_router_lib=0
-MYPY_llm_router_api=531
-MYPY_llm_router_cli=86
+MYPY_llm_router_api=529
+MYPY_llm_router_cli=84
 MYPY_llm_router_lib=0
 PYLINT_llm_router_api=10
 PYLINT_llm_router_cli=2

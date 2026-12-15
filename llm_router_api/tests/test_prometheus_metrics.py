@@ -18,7 +18,6 @@ from __future__ import annotations
 import os
 import tempfile
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 os.environ.setdefault(
     "PROMETHEUS_MULTIPROC_DIR",

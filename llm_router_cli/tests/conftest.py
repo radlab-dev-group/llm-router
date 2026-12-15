@@ -30,12 +30,6 @@ def auth_home(tmp_path, monkeypatch):
     Also isolates the rate-limit preset discovery (user config path) so the
     builtin presets are used deterministically.
     """
-    import llm_router_api.base.const_global as cg
-
-    # CLI import path — set before any llm_router_api config validation.
-    # monkeypatch restores the flag after the test (it is shared module state).
-    monkeypatch.setattr(cg, "IS_CLI_COMMAND", True)
-
     seed_file = str(tmp_path / "configs" / "auth" / "memory-keys.json")
 
     from llm_router_cli.cli.commands.auth import AuthCommand

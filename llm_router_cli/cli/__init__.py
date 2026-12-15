@@ -39,9 +39,6 @@ The dispatcher builds a single top‑level parser, registers every command once
 time and dispatches on the resulting namespace.
 """
 
-# The command modules must be imported *after* ``IS_CLI_COMMAND`` is set below,
-# so those imports are intentionally not at the top of the module.
-# pylint: disable=wrong-import-position
 from __future__ import annotations
 
 import sys
@@ -49,12 +46,6 @@ import argparse
 
 from typing import List, Optional, Tuple, Type
 from importlib.metadata import version as _pkg_version
-
-# Mark this as a CLI run before any import from ``llm_router_api`` that could
-# trigger the startup configuration validation (in ``constants.py``).
-import llm_router_api.base.const_global as _cg
-
-_cg.IS_CLI_COMMAND = True
 
 from llm_router_lib.core.constants import PACKAGE_NAME  # noqa: E402
 from llm_router_cli.cli.commands.anonymizer import AnonymizerCommand  # noqa: E402

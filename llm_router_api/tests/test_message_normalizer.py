@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import os
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 from llm_router_api.endpoints import message_normalizer  # noqa: E402

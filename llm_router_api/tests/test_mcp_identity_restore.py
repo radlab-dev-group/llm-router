@@ -32,7 +32,6 @@ from typing import Any, Dict, Optional
 
 # The constants module verifies the run mode at import time, the same way
 # the other endpoint-level suites set it before importing the API.
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 from llm_router_api.core import request_context, stream_handler as stream_module

@@ -5,9 +5,10 @@ The module evaluates its configuration **at import time** from the
 environment, so the tests are split into three parts:
 
 * :class:`TestImportedInvariants` – invariants that hold for the module
-  imported by the test process (the suite prelude forces
+  imported by the test process (the ``conftest`` prelude forces
   ``LLM_ROUTER_MINIMUM=1`` and ``LLM_ROUTER_AUTH_ENABLED=0``);
-* :class:`TestStartAppVerificator` – the import‑time validation logic,
+* :class:`TestVerifyIsAbleToInit` & friends – the startup validation logic
+  (``verify_startup_config`` and the checks behind it),
   exercised through the (name‑mangled) static checks with the module
   globals monkeypatched;
 * :class:`TestEnvDrivenBehaviour` – the env → value transformations and
@@ -24,7 +25,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-os.environ.setdefault("LLM_ROUTER_MINIMUM", "1")
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 import pytest  # noqa: E402
@@ -62,8 +62,8 @@ LANGCHAIN_PLUGIN_AVAILABLE = _langchain_plugin_available()
 
 class TestImportedInvariants:
     def test_service_as_proxy_is_true(self):
-        # The suite prelude forces MINIMUM=1 (setdefault) and the module
-        # import succeeded, so the proxy flag must be set.
+        # The conftest prelude forces MINIMUM=1 and the module import
+        # succeeded, so the proxy flag must be set.
         assert constants.SERVICE_AS_PROXY is True
 
     def test_auth_disabled_by_suite_prelude(self):
@@ -336,7 +336,12 @@ _PROBE_SNIPPET = (
     "print(json.dumps({a: getattr(c, a) for a in attrs}))\n"
 )
 
-_IMPORT_SNIPPET = "import llm_router_api.base.constants"
+# The validation no longer runs at import time (it moved to
+# ``verify_startup_config``, called when the server is built), so the probe
+# imports the module and then runs the validation explicitly.
+_VERIFY_SNIPPET = (
+    "import llm_router_api.base.constants as c\n" "c.verify_startup_config()\n"
+)
 
 EXPECTED_DEFAULTS = {
     "PROMPTS_DIR": "resources/prompts",
@@ -439,9 +444,11 @@ def _probe(extra, attrs):
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def _probe_import_fails(extra, *markers, minimum="1"):
-    proc = _run(_IMPORT_SNIPPET, _clean_env(extra, minimum=minimum))
-    assert proc.returncode != 0, f"import unexpectedly succeeded:\n{proc.stdout}"
+def _probe_startup_fails(extra, *markers, minimum="1"):
+    proc = _run(_VERIFY_SNIPPET, _clean_env(extra, minimum=minimum))
+    assert (
+        proc.returncode != 0
+    ), f"startup validation unexpectedly passed:\n{proc.stdout}"
     stderr = proc.stderr.lower()
     for marker in markers:
         assert (
@@ -648,43 +655,43 @@ class TestEnvDrivenBehaviour:
         }
 
     def test_missing_minimum_rejected(self):
-        _probe_import_fails({}, "LLM_ROUTER_MINIMUM", minimum=None)
+        _probe_startup_fails({}, "LLM_ROUTER_MINIMUM", minimum=None)
 
     def test_falsy_minimum_rejected(self):
-        _probe_import_fails({"LLM_ROUTER_MINIMUM": "0"}, "LLM_ROUTER_MINIMUM")
+        _probe_startup_fails({"LLM_ROUTER_MINIMUM": "0"}, "LLM_ROUTER_MINIMUM")
 
     def test_unknown_balance_strategy_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_BALANCE_STRATEGY": "bogus"},
             "not a valid strategy",
         )
 
     def test_force_masking_without_pipeline_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_FORCE_MASKING": "1"},
             "pipeline of masking strategies",
         )
 
     def test_request_audit_without_force_flag_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_GUARDRAIL_WITH_AUDIT_REQUEST": "1"},
             "LLM_ROUTER_FORCE_GUARDRAIL_REQUEST",
         )
 
     def test_request_force_flag_without_pipeline_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_FORCE_GUARDRAIL_REQUEST": "1"},
             "pipeline of guardrail strategies",
         )
 
     def test_response_audit_without_force_flag_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_GUARDRAIL_WITH_AUDIT_RESPONSE": "1"},
             "LLM_ROUTER_FORCE_GUARDRAIL_RESPONSE",
         )
 
     def test_response_force_flag_without_pipeline_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_FORCE_GUARDRAIL_RESPONSE": "1"},
             "pipeline of guardrail strategies",
         )
@@ -694,7 +701,7 @@ class TestEnvDrivenBehaviour:
         reason="langchain RAG plugin is not installed in this environment",
     )
     def test_langchain_rag_without_collection_rejected(self):
-        _probe_import_fails(
+        _probe_startup_fails(
             {"LLM_ROUTER_UTILS_PLUGINS_PIPELINE": "langchain_rag"},
             "LANGCHAIN_RAG_COLLECTION",
         )
