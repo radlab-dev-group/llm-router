@@ -39,7 +39,13 @@ class _DummyEndpoint(EndpointI):
         method: str = "POST",
         dont_add_api_prefix: bool = False,
         behavior: Optional[Callable[[Dict[str, Any]], Any]] = None,
+        methods: Optional[list] = None,
     ):
+        if methods is not None:
+            # The base class allows GET/POST; a test that exercises another
+            # verb widens the list the way ``UsageClear`` does — before the
+            # constructor validates the method against it.
+            self.METHODS = methods
         super().__init__(
             ep_name=ep_name,
             api_types=["builtin"],
@@ -175,6 +181,25 @@ class TestHandlerBehavior:
         )
         assert response.status_code == 200
         assert response.get_json()["params"] == {"a": "1", "b": "x"}
+
+    def test_delete_query_params_forwarded_to_run_ep(self):
+        """A DELETE carries no body in practice — its query string is read."""
+        app = _make_app(
+            _DummyEndpoint(
+                ep_name="delete_ep",
+                method="DELETE",
+                methods=["GET", "POST", "DELETE"],
+            )
+        )
+        response = app.test_client().delete(
+            f"{DEFAULT_API_PREFIX}/delete_ep",
+            query_string={"period": "2026-12", "all_periods": "true"},
+        )
+        assert response.status_code == 200
+        assert response.get_json()["params"] == {
+            "period": "2026-12",
+            "all_periods": "true",
+        }
 
     def test_post_json_body_forwarded_to_run_ep(self):
         app = _make_app(_DummyEndpoint(ep_name="json_ep"))

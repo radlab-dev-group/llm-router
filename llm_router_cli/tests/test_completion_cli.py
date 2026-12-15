@@ -141,7 +141,7 @@ def test_completion_bash_lists_commands_subcommands_options(capsys):
         "subs=( 'start' 'stop' 'reload' 'status' 'log' 'list' 'rm-instance' )" in out
     )
     assert "subs=( 'key' 'policy' 'rate-limit' )" in out
-    assert "subs=( 'show' )" in out  # usage
+    assert "subs=( 'show' 'clear' )" in out  # usage
     # Third-level subcommands are present as full paths in the tree.
     assert "'auth key generate'" in out
     assert "'auth key'" in out
@@ -261,9 +261,12 @@ def test_command_tree_matches_registered_commands():
     }
     assert "--force" in tree["server"]["subs"]["stop"]["options"]
     assert "--all" in tree["server"]["subs"]["stop"]["options"]
-    assert set(tree["usage"]["subs"]) == {"show"}
+    assert set(tree["usage"]["subs"]) == {"show", "clear"}
     assert "--key-id" in tree["usage"]["subs"]["show"]["options"]
     assert "--by-model" in tree["usage"]["subs"]["show"]["options"]
+    assert "--by-key" in tree["usage"]["subs"]["show"]["options"]
+    assert "--by-provider" in tree["usage"]["subs"]["show"]["options"]
+    assert "--all-periods" in tree["usage"]["subs"]["clear"]["options"]
     assert "--instance" in tree["server"]["subs"]["status"]["options"]
     assert "-i" in tree["server"]["subs"]["status"]["options"]
     # Long options are proposed before their short counterpart.

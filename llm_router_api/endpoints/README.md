@@ -59,10 +59,20 @@ Everything else below needs a key once auth is on; the permission in brackets co
 - **GET** `/api/version` – Return the router version → `{"version": "<semver>", "stream": false}` (`builtin`); this is the
   path `llm_router_lib` clients call.
 - **GET** `/api/usage` – Token usage and cost of the calling key for the current month →
-  `{"status": true, "body": {"requests": …, "input_tokens": …, "output_tokens": …, "cost_usd": …,
-  "by_model": […]}}` (`builtin`); `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.
+  `{"status": true, "body": {"requests": …, "input_tokens": …, "output_tokens": …,
+  "input_cost_usd": …, "output_cost_usd": …, "cost_usd": …, "by_model": […]}}` (`builtin`);
+  `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.  The cost fields carry the
+  per-direction split the provider's `pricing` block is set in.
+  `?by_key=true` adds a `keys` array: every key with its totals and its own per‑model rows.
+  `?by_provider=true` attaches the providers' rows to every `by_model` row: what each of the
+  model's providers served.
   The same ledger is what `llm-router usage show` reads and `budget_monthly_tokens` is enforced
   against (see [AUTHENTICATION.md](../docs/AUTHENTICATION.md)).
+- **DELETE** `/api/usage` – Deletes the ledger buckets of one period (`?period=YYYY-MM`, the current
+  month by default) or of every period (`?all_periods=true`), and answers with what went →
+  `{"status": true, "body": {"buckets": …, "keys": …, "tokens": …, "cost_usd": …}}` (`builtin`).
+  Prometheus counters are monotonic and are not reset. This is the server‑side half of
+  `llm-router usage clear` and the only way into a ledger that lives in the memory of the workers.
 - **GET** `/api/tags` – List available Ollama model tags (`chat`).
 - **GET** `/api/v0/models` – List LM Studio models (`chat`).
 

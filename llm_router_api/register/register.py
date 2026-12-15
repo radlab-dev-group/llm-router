@@ -259,10 +259,13 @@ class FlaskEndpointRegistrar:
         Pull request data from Flask's ``request`` object.
 
         * **GET** – use ``request.args`` (query string).
+        * **DELETE** – use ``request.args``: the methods that carry no body
+          in practice (``DELETE /api/usage``) are addressed by their query
+          string, the same way their ``GET`` sibling is.
         * **POST** – prefer JSON payload, fall back to ``request.form``.
         """
         method = method.upper()
-        if method == "GET":
+        if method in ("GET", "DELETE"):
             return dict(request.args)
         if request.is_json:
             return request.get_json(silent=True) or {}

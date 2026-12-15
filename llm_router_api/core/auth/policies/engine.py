@@ -44,6 +44,7 @@ _ENDPOINT_PERMISSION_MAP: Dict[str, str] = {
     "get:/api/ping": "builtin",  # Health‑check
     "get:/api/version": "builtin",  # Router version info
     "get:/api/usage": "builtin",  # Token usage & cost of the calling key
+    "delete:/api/usage": "builtin",  # Clear the usage ledger (operator action)
     "get:/api/tags": "chat",  # Ollama model tags (prefix path)
     "get:/models": "chat",  # OpenAI‑compatible models list
     "get:/v1/models": "chat",  # OpenAI models v1 (not in default public path)

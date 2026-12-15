@@ -26,7 +26,8 @@ llm-router --version
 | `anonymizer run` | Anonymize text using a selectable algorithm                                       |
 | `util`           | Utility apps: `translate`, `genai-classifier`, `genai-data-augmentation`          |
 | `server`         | Manage the REST API server (`start` / `stop` / `status` / `list`), many instances |
-| `usage show`     | Token usage and cost per key, read from the ledger in Redis                        |
+| `usage show`     | Token usage and cost per key (or per key × model), read from the ledger in Redis   |
+| `usage clear`    | Delete the ledger buckets of one period, or of every period                        |
 | `completion`     | Generate / install shell tab-completion (`bash` / `zsh`)                          |
 
 ---
@@ -237,6 +238,11 @@ llm-router usage show --key-id key-abc     # one key
 llm-router usage show --period 2026-11     # a month that already closed
 llm-router usage show --by-model --json    # machine-readable
 llm-router usage show --url localhost:8080 # through a running server
+llm-router usage show --by-key             # every key, per-model rows
+llm-router usage show --by-provider        # every model, per provider
+llm-router usage clear                     # delete this month's buckets
+llm-router usage clear --all-periods -y    # delete every month, no prompt
+llm-router usage clear --url localhost:8080 # through a running server
 ```
 
 ```
@@ -248,13 +254,15 @@ requests             3
 input tokens       400
 output tokens       70
 total tokens       470
+input cost     $0.2900
+output cost    $8.2100
 cost           $8.5000
 
 Per model:
-model           requests  tokens     cost
---------------  --------  ------  -------
-claude-4-opus          1     350  $8.2500
-google/gemma-3         2     120  $0.2500
+model           requests  input tokens  output tokens  total tokens  input cost  output cost     cost
+--------------  --------  ------------  -------------  ------------  ----------  -----------  -------
+claude-4-opus          1           320             30           350     $0.2400      $8.0100  $8.2500
+google/gemma-3         2           100             20           120     $0.0500      $0.2000  $0.2500
 ```
 
 ### `show` — flags
@@ -264,6 +272,8 @@ google/gemma-3         2     120  $0.2500
 | `--key-id ID`        | Report one key; every recorded key without it                         |
 | `--period YYYY-MM`   | Month to report (default: the current month, UTC)                     |
 | `--by-model`         | Also list the per-model roll-up rows (fleet-wide, not per key)        |
+| `--by-key`           | Break the report down per key — every key with its own per-model rows |
+| `--by-provider`      | Break every model row down by the providers that served it            |
 | `--json`             | Print the raw snapshot instead of the table                           |
 | `--url URL`          | Read `GET /api/usage` of a running server instead of Redis            |
 | `--api-key KEY`      | Bearer token for `--url` (only needed once auth is on)                |
@@ -275,10 +285,39 @@ configured as `"input": 0, "output": 0` reports `$0.0000`, while a provider with
 has no cost to report. See
 [MODELS_CONFIG.md](../llm_router_api/docs/MODELS_CONFIG.md).
 
+`--by-key` answers the other half of the question `--by-model` asks: not "what did this model cost
+everyone" but "what did *this* key spend, and on what". Every key gets its totals and its own
+per-model rows, read from the per-(key, model) buckets the ledger writes beside the key and model
+buckets. A month recorded before the breakdown existed still lists its keys — with totals and no
+model rows.
+
+`--by-provider` splits each model across the `id` of the providers that served it, as the model
+config names them: the provider rows sit under the model's row and add up to it, costs included.
+A month recorded before the provider buckets existed simply shows its models without provider rows.
+
 A Redis that is not configured fails with `No Redis host for the usage ledger`; one that is
 configured but does not answer fails with `Cannot read the usage ledger at <host>:<port>/<db>: …`.
 Neither prints zeros, because a ledger nobody could read is not an empty ledger — and a table of
 zeros built from it is indistinguishable from a month with no traffic.
+
+### `clear` — flags
+
+`clear` is the destructive half: it deletes the ledger buckets of one period — the key buckets,
+the model roll-ups, the per-(key, model) breakdown **and** the reservation buckets, so a cleared
+month does not leave its in-flight holds behind — and prints what went, counted by kind. It asks
+for a confirmation unless `--yes` is given (a non-interactive stdin without `--yes` is a failure,
+not a silent clear). Prometheus counters are monotonic and keep accumulating: a clear resets the
+ledger, the budget gate and `GET /api/usage`, not the metrics feed.
+
+| Flag                 | Meaning                                                              |
+|----------------------|----------------------------------------------------------------------|
+| `--period YYYY-MM`   | Month to clear (default: the current month, UTC)                     |
+| `--all-periods`      | Clear every recorded month instead of one (exclusive with `--period`) |
+| `-y`, `--yes`        | Skip the confirmation prompt                                         |
+| `--json`             | Print the summary as JSON instead of a table                         |
+| `--url URL`          | Clear through a running server (`DELETE /api/usage`) instead of Redis |
+| `--api-key KEY`      | Bearer token for `--url` (only needed once auth is on)                |
+| `--redis-host/-port/-db/-password/-protocol` | Connection of the ledger; each falls back to the matching `LLM_ROUTER_AUTH_REDIS_*` variable |
 
 ### Reading a router that has no Redis
 
@@ -289,6 +328,7 @@ deployment that runs without one keeps its counters behind `GET /api/usage`, and
 ```bash
 llm-router usage show --url localhost:8080 --by-model
 llm-router usage show --url https://router.internal --api-key sk-…
+llm-router usage clear --url localhost:8080 --period 2026-11
 ```
 
 `--url` asks for the same period, the same key and the same roll-up, prints the same table, and adds

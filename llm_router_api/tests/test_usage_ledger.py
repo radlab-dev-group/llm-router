@@ -4,8 +4,8 @@ reporter that feeds it (and Prometheus).
 
 Two backends are covered: the in-memory one (no Redis configured) and the
 Redis one, driven by a fake that mimics ``pipeline`` / ``hincrby`` /
-``hgetall`` / ``scan_iter``.  A Redis that raises mid-flight has to degrade to
-memory instead of breaking the request that happened to hit it.
+``hgetall`` / ``scan_iter`` / ``delete``.  A Redis that raises mid-flight has
+to degrade to memory instead of breaking the request that happened to hit it.
 """
 
 from __future__ import annotations
@@ -22,8 +22,11 @@ from llm_router_api.core.usage import (  # noqa: E402
     ANONYMOUS_KEY_ID,
     FIELD_COST,
     FIELD_INPUT,
+    FIELD_INPUT_COST,
     FIELD_MODEL_NAME,
     FIELD_OUTPUT,
+    FIELD_OUTPUT_COST,
+    FIELD_PROVIDER_ID,
     FIELD_REQUESTS,
     FIELD_RESERVED,
     MICRO_UNITS,
@@ -35,7 +38,9 @@ from llm_router_api.core.usage import (  # noqa: E402
     bucket_key,
     current_key_id,
     current_period,
+    key_model_bucket_key,
     model_bucket_key,
+    provider_bucket_key,
     reserve_bucket_key,
 )
 
@@ -60,6 +65,10 @@ class _FakePipe:
 
     def expire(self, bucket: str, seconds: int) -> "_FakePipe":
         self._queue.append(("expire", bucket, seconds))
+        return self
+
+    def delete(self, bucket: str) -> "_FakePipe":
+        self._queue.append(("delete", bucket))
         return self
 
     def execute(self) -> List[Any]:
@@ -97,6 +106,11 @@ class FakeRedis:
         if kind == "expire":
             _, bucket, seconds = command
             self.ttl[bucket] = seconds
+            return 1
+        if kind == "delete":
+            _, bucket = command
+            self.hashes.pop(bucket, None)
+            self.ttl.pop(bucket, None)
             return 1
         raise AssertionError(f"unexpected command {kind}")  # pragma: no cover
 
@@ -340,11 +354,15 @@ class TestRedisLedger:
         server = FakeRedis()
         return server, TokenUsageLedger(redis_client=server, retention_days=40)
 
-    def test_record_writes_two_buckets_and_a_ttl(self):
+    def test_record_writes_three_buckets_and_a_ttl(self):
         server, ledger = self._pair()
         ledger.record("k1", "m1", 100, 40, 1.5, period="2026-12")
         assert server.hashes[bucket_key("k1", "2026-12")][FIELD_INPUT] == 100
         assert server.hashes[model_bucket_key("m1", "2026-12")][FIELD_OUTPUT] == 40
+        assert (
+            server.hashes[key_model_bucket_key("k1", "m1", "2026-12")][FIELD_INPUT]
+            == 100
+        )
         assert server.ttl[bucket_key("k1", "2026-12")] == 40 * 86400
 
     def test_backend_is_redis(self):
@@ -430,6 +448,351 @@ class TestRedisLedger:
         assert snap["by_model"], "model rows must be found through bytes keys"
 
 
+# ---------------------------------------------------------------------------
+# The per-(key, model) breakdown behind ``usage show --by-key``.
+# ---------------------------------------------------------------------------
+class TestKeyModelBreakdown:
+    """What one key spent on one model — a third set of buckets."""
+
+    @staticmethod
+    def _memory() -> TokenUsageLedger:
+        return TokenUsageLedger(redis_client=None)
+
+    def test_record_writes_the_breakdown_bucket(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "gpt-oss:120b", 10, 5, 0.5, period="2026-12")
+        bucket = key_model_bucket_key("k1", "gpt-oss:120b", "2026-12")
+        assert server.hashes[bucket][FIELD_INPUT] == 10
+        assert server.hashes[bucket][FIELD_OUTPUT] == 5
+        assert server.hashes[bucket][FIELD_MODEL_NAME] == "gpt-oss:120b"
+        assert server.ttl[bucket] is not None
+
+    def test_the_anonymous_key_gets_its_breakdown(self):
+        ledger = self._memory()
+        ledger.record(ANONYMOUS_KEY_ID, "m1", 3, 4, period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == [ANONYMOUS_KEY_ID]
+        assert rows[0]["by_model"][0]["total_tokens"] == 7
+
+    def test_keys_snapshot_groups_rows_per_key(self):
+        ledger = self._memory()
+        ledger.record("k1", "m1", 100, 20, 1.0, period="2026-12")
+        ledger.record("k1", "m2", 300, 50, 8.0, period="2026-12")
+        ledger.record("k2", "m1", 7, 3, 0.0, period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["k1", "k2"]
+        assert rows[0]["total_tokens"] == 470
+        assert {row["model"] for row in rows[0]["by_model"]} == {"m1", "m2"}
+        assert rows[1]["by_model"][0]["model"] == "m1"
+        assert rows[1]["by_model"][0]["total_tokens"] == 10
+
+    def test_keys_snapshot_sorts_by_tokens_then_key(self):
+        ledger = self._memory()
+        ledger.record("zz", "m1", 5, 0, period="2026-12")
+        ledger.record("aa", "m1", 5, 0, period="2026-12")
+        ledger.record("mm", "m1", 50, 0, period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["mm", "aa", "zz"]
+
+    def test_keys_snapshot_of_one_key(self):
+        ledger = self._memory()
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        ledger.record("k2", "m2", 1, 1, period="2026-12")
+        rows = ledger.keys_snapshot(key_id="k1", period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["k1"]
+        assert rows[0]["total_tokens"] == 15
+
+    def test_model_rows_are_sorted_within_a_key(self):
+        ledger = self._memory()
+        ledger.record("k1", "small", 5, 0, period="2026-12")
+        ledger.record("k1", "big", 50, 0, period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["model"] for row in rows[0]["by_model"]] == ["big", "small"]
+
+    def test_a_key_recorded_before_the_breakdown_still_lists(self):
+        """A bucket written before the breakdown has totals, no rows."""
+        ledger = self._memory()
+        ledger._record_memory(  # noqa: protected-access — planting old data
+            bucket_key("k1", "2026-12"),
+            {FIELD_REQUESTS: 1, FIELD_INPUT: 10, FIELD_OUTPUT: 5, FIELD_COST: 0},
+        )
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["k1"]
+        assert rows[0]["total_tokens"] == 15
+        assert rows[0]["by_model"] == []
+
+    def test_a_breakdown_row_without_a_key_bucket_still_lists(self):
+        """The key list is the union of both kinds of buckets."""
+        ledger = self._memory()
+        ledger._record_memory(  # noqa: protected-access — planting old data
+            key_model_bucket_key("k1", "m1", "2026-12"),
+            {FIELD_REQUESTS: 1, FIELD_INPUT: 4, FIELD_OUTPUT: 2, FIELD_COST: 0},
+        )
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["k1"]
+        assert rows[0]["total_tokens"] == 0  # the key bucket is gone
+        assert rows[0]["by_model"][0]["total_tokens"] == 6
+
+    def test_the_key_list_is_not_polluted_by_the_breakdown(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 1, 0, period="2026-12")
+        assert ledger._list_key_ids("2026-12") == ["k1"]  # noqa: protected-access
+
+    def test_the_model_list_is_not_polluted_by_the_breakdown(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 1, 0, period="2026-12")
+        assert ledger._list_models("2026-12") == ["m1"]  # noqa: protected-access
+
+    def test_a_key_id_with_a_colon_stays_intact(self):
+        """The owner is read back with right-anchored splits."""
+        ledger = self._memory()
+        ledger.record("tenant:k1", "m1", 10, 5, period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["tenant:k1"]
+        assert rows[0]["by_model"][0]["model"] == "m1"
+
+
+# ---------------------------------------------------------------------------
+# The per-(model, provider) roll‑up behind ``usage show --by-provider``.
+# ---------------------------------------------------------------------------
+class TestProviderBreakdown:
+    """What each of a model's providers served — a fourth set of buckets."""
+
+    def test_record_writes_the_provider_bucket(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record(
+            "k1", "m1", 10, 5, 0.5, provider_id="host:7000", period="2026-12"
+        )
+        bucket = provider_bucket_key("m1", "host:7000", "2026-12")
+        assert bucket == "llm-router:usage:provider:m1:host_7000:2026-12"
+        data = server.hashes[bucket]
+        assert data[FIELD_PROVIDER_ID] == "host:7000"
+        assert data[FIELD_MODEL_NAME] == "m1"
+        assert data[FIELD_INPUT] == 10
+        assert data[FIELD_COST] == 500_000
+        assert server.ttl[bucket] is not None
+
+    def test_a_record_without_a_provider_writes_no_bucket(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        assert [k for k in server.hashes if ":provider:" in k] == []
+
+    def test_snapshot_attaches_the_provider_rows_to_their_model(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        ledger.record(
+            "k1", "m1", 20, 1, provider_id="host:69:7000", period="2026-12"
+        )
+        ledger.record("k1", "m2", 3, 1, period="2026-12")
+        snap = ledger.snapshot(with_providers=True, period="2026-12")
+        rows = {row["model"]: row for row in snap["by_model"]}
+        providers = rows["m1"]["by_provider"]
+        assert [p["provider_id"] for p in providers] == [
+            "host:69:7000",
+            "host:7000",
+        ]
+        assert providers[0]["total_tokens"] == 21
+        assert rows["m2"]["by_provider"] == []
+
+    def test_without_the_flag_the_rows_carry_no_providers(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        rows = ledger.snapshot(period="2026-12")["by_model"]
+        assert "by_provider" not in rows[0]
+
+    def test_the_key_list_is_not_polluted_by_the_providers(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        rows = ledger.keys_snapshot(period="2026-12")["keys"]
+        assert [row["key_id"] for row in rows] == ["k1"]
+
+    def test_a_key_named_provider_is_still_a_key(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("provider", "m1", 10, 5, period="2026-12")
+        summary = ledger.clear(period="2026-12")
+        assert summary["keys"] == 1
+        assert summary["providers"] == 0
+
+    def test_clear_counts_and_deletes_the_provider_buckets(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, provider_id="host:7000", period="2026-12")
+        summary = ledger.clear(period="2026-12")
+        assert summary["providers"] == 1
+        assert not [k for k in server.hashes if ":provider:" in k]
+
+
+# ---------------------------------------------------------------------------
+# The per-direction cost split behind ``usage show``.
+# ---------------------------------------------------------------------------
+class TestCostSplit:
+    """What the input and the output tokens each cost, beside the total."""
+
+    def test_record_writes_the_split_into_all_three_buckets(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record(
+            "k1",
+            "m1",
+            10,
+            5,
+            cost_usd=1.5,
+            input_cost_usd=0.5,
+            output_cost_usd=1.0,
+            period="2026-12",
+        )
+        for bucket in (
+            bucket_key("k1", "2026-12"),
+            model_bucket_key("m1", "2026-12"),
+            key_model_bucket_key("k1", "m1", "2026-12"),
+        ):
+            data = server.hashes[bucket]
+            assert data[FIELD_COST] == 1_500_000
+            assert data[FIELD_INPUT_COST] == 500_000
+            assert data[FIELD_OUTPUT_COST] == 1_000_000
+
+    def test_the_split_travels_into_every_view(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record(
+            "k1",
+            "m1",
+            10,
+            5,
+            cost_usd=1.5,
+            input_cost_usd=0.5,
+            output_cost_usd=1.0,
+            period="2026-12",
+        )
+        snap = ledger.snapshot(key_id="k1", period="2026-12")
+        assert snap["input_cost_usd"] == 0.5
+        assert snap["output_cost_usd"] == 1.0
+        assert snap["by_model"][0]["input_cost_usd"] == 0.5
+        assert snap["by_model"][0]["output_cost_usd"] == 1.0
+        row = ledger.keys_snapshot(period="2026-12")["keys"][0]
+        assert row["input_cost_usd"] == 0.5
+        assert row["output_cost_usd"] == 1.0
+        assert row["by_model"][0]["output_cost_usd"] == 1.0
+
+    def test_a_record_that_knew_only_the_total_shows_zero_split(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 10, 5, 1.5, period="2026-12")
+        snap = ledger.snapshot(key_id="k1", period="2026-12")
+        assert snap["cost_usd"] == 1.5
+        assert snap["input_cost_usd"] == 0.0
+        assert snap["output_cost_usd"] == 0.0
+        assert snap["by_model"][0]["cost_usd"] == 1.5
+        assert snap["by_model"][0]["input_cost_usd"] == 0.0
+        assert snap["by_model"][0]["output_cost_usd"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# ``usage clear`` — the destructive half.
+# ---------------------------------------------------------------------------
+class TestClear:
+    """Deleting the ledger, and what the summary says about it."""
+
+    @staticmethod
+    def _memory() -> TokenUsageLedger:
+        ledger = TokenUsageLedger(redis_client=None)
+        ledger.record("k1", "m1", 100, 40, 1.5, period="2026-12")
+        ledger.record("k1", "m2", 300, 50, 8.25, period="2026-12")
+        ledger.record("k2", "m1", 7, 3, 0.0, period="2026-12")
+        ledger.record("k1", "m1", 10, 5, 0.5, period="2026-11")
+        return ledger
+
+    def test_clear_removes_one_period(self):
+        ledger = self._memory()
+        summary = ledger.clear(period="2026-12")
+        assert summary["period"] == "2026-12"
+        assert summary["all_periods"] is False
+        assert ledger.used_tokens("k1", "2026-12") == 0
+        # The other month survives.
+        assert ledger.used_tokens("k1", "2026-11") == 15
+        assert summary["tokens"] == 500  # 140 + 350 + 10
+        assert summary["cost_usd"] == 9.75  # 1.5 + 8.25 + 0.0
+
+    def test_clear_of_the_current_period_by_default(self):
+        ledger = self._memory()
+        ledger.record("k3", "m1", 1, 1, period=current_period())
+        summary = ledger.clear()
+        assert summary["period"] == current_period()
+        assert ledger.used_tokens("k3") == 0
+
+    def test_clear_all_periods_wipes_everything(self):
+        ledger = self._memory()
+        summary = ledger.clear(all_periods=True)
+        assert summary["period"] == "*"
+        assert summary["all_periods"] is True
+        assert summary["tokens"] == 515
+        assert ledger._memory == {}  # noqa: protected-access
+
+    def test_freed_totals_come_from_the_key_buckets_only(self):
+        """The roll-up and the breakdown restate the same tokens — once each."""
+        ledger = self._memory()
+        summary = ledger.clear(period="2026-12")
+        # k1: 140 + 350, k2: 10 — not tripled by the model/breakdown buckets.
+        assert summary["tokens"] == 500
+        assert summary["keys"] == 2
+        assert summary["models"] == 2
+        assert summary["key_models"] == 3
+
+    def test_reservations_are_counted_and_freed(self):
+        ledger = self._memory()
+        ledger.reserve_budget("k1", budget=100_000, amount=250, period="2026-12")
+        summary = ledger.clear(period="2026-12")
+        assert summary["reservations"] == 1
+        assert summary["reserved_tokens"] == 250
+        holds = [
+            key
+            for key in ledger._memory  # noqa: protected-access
+            if key.startswith(f"{RESERVE_KEY_PREFIX}:") and key.endswith(":2026-12")
+        ]
+        assert holds == []
+
+    def test_clear_of_an_empty_ledger_reports_zeros(self):
+        ledger = TokenUsageLedger(redis_client=None)
+        summary = ledger.clear(period="2026-12")
+        assert summary["buckets"] == 0
+        assert summary["tokens"] == 0
+        assert summary["cost_usd"] == 0.0
+
+    def test_a_key_named_model_or_res_is_a_key_bucket(self):
+        """Depth tells the kinds apart: a 4-part key is a key, not a roll-up."""
+        ledger = self._memory()
+        ledger.record("model", "m1", 1, 0, period="2026-12")
+        ledger.record("res", "m1", 1, 0, period="2026-12")
+        summary = ledger.clear(period="2026-12")
+        # k1, k2, "model" and "res" — the two oddly named keys are keys,
+        # not roll-ups: a roll-up bucket always carries a slug after it.
+        assert summary["keys"] == 4
+        assert summary["models"] == 2
+
+    def test_clear_deletes_through_the_redis_backend(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        ledger.record("k1", "m1", 10, 5, period="2026-11")
+        summary = ledger.clear(period="2026-12")
+        assert summary["backend"] == "redis"
+        assert summary["buckets"] == 3  # key + model + breakdown of 2026-12
+        assert bucket_key("k1", "2026-12") not in server.hashes
+        assert bucket_key("k1", "2026-11") in server.hashes
+
+    def test_a_clear_on_a_dead_redis_does_not_raise(self):
+        server = FakeRedis()
+        ledger = TokenUsageLedger(redis_client=server)
+        ledger.record("k1", "m1", 10, 5, period="2026-12")
+        server.broken = True
+        summary = ledger.clear(period="2026-12")
+        assert summary["backend"] == "memory"
+        assert summary["buckets"] == 0
+
+
 class TestLedgerDegradation:
     """A broken Redis must not break a request."""
 
@@ -472,7 +835,18 @@ class TestUsageReporter:
         assert ledger.used_tokens("k1") > 0
         snap = ledger.snapshot(key_id="k1")
         assert round(snap["cost_usd"], 8) == 0.006
+        assert round(snap["input_cost_usd"], 8) == 0.002
+        assert round(snap["output_cost_usd"], 8) == 0.004
         assert reporter.recorded is True
+
+    def test_the_provider_gets_its_roll_up(self):
+        metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
+        pricing = ProviderPricing(input_per_mtok=1.0, output_per_mtok=1.0)
+        self._reporter(metrics, ledger, pricing).record(100, 50)
+        snap = ledger.snapshot(key_id="k1", with_providers=True)
+        rows = snap["by_model"][0]["by_provider"]
+        assert [row["provider_id"] for row in rows] == ["gemma-7000"]
+        assert rows[0]["total_tokens"] == 150
 
     def test_cost_metric_carries_provider_id(self):
         metrics, ledger = _Metrics(), TokenUsageLedger(redis_client=None)
