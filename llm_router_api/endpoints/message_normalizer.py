@@ -153,9 +153,10 @@ def build_alternating_messages(messages: List[Any]) -> List[Dict[str, Any]]:
     """
     new_messages: List[Dict[str, Any]] = []
     system_msg: Optional[Dict[str, Any]] = None
-    last: Optional[Dict[str, Any]] = (
-        None  # last appended dialogue entry (always a fresh copy)
-    )
+    # Index into ``new_messages`` of the last appended dialogue entry (always
+    # a fresh copy) — the merge target for a same-role follow-up.  ``-1``
+    # until the first entry lands.
+    last_idx = -1
 
     for msg in messages:
         role = msg.get("role") if isinstance(msg, dict) else None
@@ -168,16 +169,17 @@ def build_alternating_messages(messages: List[Any]) -> List[Dict[str, Any]]:
                 )
         elif (
             role is not None
-            and last is not None
-            and isinstance(last, dict)
-            and last.get("role") == role
+            and last_idx >= 0
+            and isinstance(new_messages[last_idx], dict)
+            and new_messages[last_idx].get("role") == role
         ):
-            last["content"] = merge_message_contents(
-                last.get("content"), msg.get("content")
+            target = new_messages[last_idx]
+            target["content"] = merge_message_contents(
+                target.get("content"), msg.get("content")
             )
         else:
             new_messages.append(dict(msg) if isinstance(msg, dict) else msg)
-            last = new_messages[-1]
+            last_idx = len(new_messages) - 1
 
     if system_msg is not None:
         new_messages.insert(0, system_msg)

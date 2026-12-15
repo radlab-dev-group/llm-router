@@ -100,6 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Completion renders against the real parser, so it receives the factory by
+# injection instead of importing back into this package — the lazy import it
+# used to carry closed a cycle pylint (rightly) counts.
+CompletionCommand.TOP_PARSER_BUILDER = build_parser
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """
     Top-level CLI entry point.

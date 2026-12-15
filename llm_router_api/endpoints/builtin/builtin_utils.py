@@ -243,7 +243,9 @@ class TextListUtilityEndpoint(EndpointWithHttpRequestI):
         Dict
             Normalised payload for the downstream service.
         """
-        options = cast(Type[Any], self.MODEL_CLS)(**(params or {}))
+        # ``__init__`` already rejects a model-less subclass, so the class is
+        # always there by the time a payload is prepared.
+        options = self._instantiate_model(self.MODEL_CLS, params)
         _payload: Dict[str, Any] = options.model_dump()
         _payload["stream"] = _payload.get("stream", False)
         _payload["model"] = _payload["model_name"]
@@ -252,11 +254,16 @@ class TextListUtilityEndpoint(EndpointWithHttpRequestI):
         ]
         _payload.pop("texts")
 
-        map_prompt = self.build_map_prompt(_payload)
+        map_prompt: Optional[Dict[str, str]] = self.build_map_prompt(_payload)
         if map_prompt is not None:
             _payload["map_prompt"] = map_prompt
 
         return _payload
+
+    @staticmethod
+    def _instantiate_model(model_cls: Any, params: Optional[Dict[str, Any]]) -> Any:
+        """Instantiate the subclass's pydantic request model from *params*."""
+        return model_cls(**(params or {}))
 
     # ------------------------------------------------------------------ #
     # Response

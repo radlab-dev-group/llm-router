@@ -307,7 +307,7 @@ def test_policy_create_persists_across_processes(auth_home, capsys):
     )
     # simulate a fresh process: drop in-process state, keep the file
     builtin._builtin_policies.pop("persisted", None)
-    builtin._cache = None
+    builtin._cache.entry = None
 
     policy = builtin.get_builtin_policy("persisted")
     assert policy is not None

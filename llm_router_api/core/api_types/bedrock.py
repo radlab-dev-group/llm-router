@@ -751,7 +751,7 @@ class BedrockConverters:
             )
             # Drop a trailing ":0" style version marker before matching, so
             # "…-v1:0" and "…-v1" classify alike.
-            base = identifier.split(":")[0]
+            base = identifier.split(":", maxsplit=1)[0]
 
             if "nova-embed" in base:
                 return "nova"

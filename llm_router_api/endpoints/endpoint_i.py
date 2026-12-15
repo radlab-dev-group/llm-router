@@ -83,8 +83,6 @@ from llm_router_api.endpoints.httprequest import HttpRequestExecutor
 from llm_router_api.endpoints import http_dispatch, message_normalizer
 
 if USE_PROMETHEUS:
-    from llm_router_api.core.metrics_handler import MetricsHandler
-
     try:
         from llm_router_api.core.router_metrics import (
             RouterMetrics as _RouterMetrics,
@@ -155,7 +153,16 @@ class SecureEndpointI(abc.ABC):
         self.logger = logger
         self._ep_name = ep_name
         self._ep_method = method
-        self._metrics = MetricsHandler() if USE_PROMETHEUS else None
+        if USE_PROMETHEUS:
+            # Imported here rather than at module level: the guard keeps the
+            # prometheus_client first-import behind the PROMETHEUS_MULTIPROC_DIR
+            # setup, and a local binding keeps the name out of the module's
+            # conditional-assignment path.
+            from llm_router_api.core.metrics_handler import MetricsHandler
+
+            self._metrics: Any = MetricsHandler()
+        else:
+            self._metrics = None
         self._verbose_mode = VERBOSE_MODE
 
         # --------------------------------------------------------------------------

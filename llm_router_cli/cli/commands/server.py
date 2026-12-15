@@ -907,7 +907,11 @@ class RotatingLogFollower:
                 return False
             # Same inode but smaller than where we stood: truncated in place.
         try:
-            replacement = open(self._path, "r", encoding="utf-8", errors="replace")
+            # The replacement stays open until the next rotation, so a
+            # ``with`` block would close it the moment it is handed over.
+            replacement = open(  # pylint: disable=consider-using-with
+                self._path, "r", encoding="utf-8", errors="replace"
+            )
         except OSError:
             return False
         self._fh.close()

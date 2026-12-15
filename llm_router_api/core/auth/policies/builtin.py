@@ -27,9 +27,22 @@ from llm_router_api.core.auth.policies.model import (
     EndpointPolicy,
 )
 
+
 #: Policy fields stored as tuples that may round-trip as JSON lists.
 #: (path, mtime, policies) — invalidated whenever the file changes.
-_cache: Optional[Tuple[Path, float, Dict[str, EndpointPolicy]]] = None
+class _PolicyCache:
+    """
+    The mtime cache in a one-slot holder, so both writers — load and save —
+    can replace it under the lock without a ``global`` statement.
+    """
+
+    __slots__ = ("entry",)
+
+    def __init__(self) -> None:
+        self.entry: Optional[Tuple[Path, float, Dict[str, EndpointPolicy]]] = None
+
+
+_cache = _PolicyCache()
 _cache_lock = threading.Lock()
 
 
@@ -130,20 +143,21 @@ def load_custom_policies() -> Dict[str, EndpointPolicy]:
     Missing or unreadable files yield an empty mapping — a broken policy
     file must never take the auth engine down.
     """
-    global _cache
     path = custom_policies_file()
     try:
         stat = path.stat()
     except OSError:
         with _cache_lock:
-            if _cache is not None and _cache[0] == path:
-                return _cache[2]
-            _cache = (path, -1.0, {})
+            cached = _cache.entry
+            if cached is not None and cached[0] == path:
+                return cached[2]
+            _cache.entry = (path, -1.0, {})
         return {}
 
     with _cache_lock:
-        if _cache is not None and _cache[0] == path and _cache[1] == stat.st_mtime:
-            return _cache[2]
+        cached = _cache.entry
+        if cached is not None and cached[0] == path and cached[1] == stat.st_mtime:
+            return cached[2]
 
         policies: Dict[str, EndpointPolicy] = {}
         try:
@@ -168,7 +182,7 @@ def load_custom_policies() -> Dict[str, EndpointPolicy]:
                 "Could not load custom policies from %s: %s", path, exc
             )
 
-        _cache = (path, stat.st_mtime, policies)
+        _cache.entry = (path, stat.st_mtime, policies)
         return policies
 
 
@@ -193,8 +207,7 @@ def save_policy(name: str, policy: EndpointPolicy) -> Path:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
     # Refresh the cache so this process sees the new policy immediately.
-    global _cache
     with _cache_lock:
-        _cache = None
+        _cache.entry = None
     _builtin_policies[name] = policy
     return path
