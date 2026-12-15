@@ -7,7 +7,7 @@ hosts when possible, reducing latency and improving cache utilization.
 
 import logging
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from llm_router_api.core.monitor.keep_alive import KeepAlive
 from llm_router_api.core.utils import StrategyHelpers
@@ -123,9 +123,9 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Choose a provider for *model_name* using the optimization steps.
 
@@ -140,7 +140,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
         ----------
         model_name: str
             Name of the model to obtain a provider for.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             List of candidate provider dictionaries.
         options: dict, optional
             Additional options that may influence provider selection.
@@ -161,7 +161,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
             return None
 
         # Helper to verify that a provider is still considered active.
-        def _is_active(p: Dict) -> bool:
+        def _is_active(p: Dict[str, Any]) -> bool:
             active = self._get_active_providers(
                 model_name=model_name, providers=providers
             )
@@ -185,7 +185,9 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
 
         return provider
 
-    def _optimization_steps(self) -> tuple:
+    def _optimization_steps(
+        self,
+    ) -> Tuple[Callable[..., Optional[Dict[str, Any]]], ...]:
         """
         Ordered selection steps executed before the plain first‑available
         fallback.
@@ -246,9 +248,9 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
     def _select_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         host_predicate: Callable[[str], bool],
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Iterate over *providers*, keep only those whose host satisfies
         ``host_predicate`` **and** is free for *model_name*. Return the first
@@ -258,7 +260,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
         ----------
         model_name: str
             Model name for which a provider is required.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             Candidate providers.
         host_predicate: Callable[[str], bool]
             Function that returns ``True`` for acceptable hosts.
@@ -326,8 +328,8 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
     # Step 1 – reuse last host (decode occupancy value)
     # -----------------------------------------------------------------
     def _step1_last_host(
-        self, model_name: str, providers: List[Dict]
-    ) -> Optional[Dict]:
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Try to acquire a provider on the host that was used the last time this
         model was selected.
@@ -336,7 +338,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
         ----------
         model_name: str
             Model name.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             Candidate providers.
 
         Returns
@@ -364,8 +366,8 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
     # Step 2 – reuse any host that already runs this model
     # -----------------------------------------------------------------
     def _step2_existing_hosts(
-        self, model_name: str, providers: List[Dict]
-    ) -> Optional[Dict]:
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Look for hosts that already have *model_name* loaded and try to acquire
         a free provider.
@@ -374,7 +376,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
         ----------
         model_name: str
             Model name.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             Candidate providers.
 
         Returns
@@ -398,8 +400,8 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
     # Step 3 – pick a host that does NOT already have this model loaded
     # -----------------------------------------------------------------
     def _step3_unused_host(
-        self, model_name: str, providers: List[Dict]
-    ) -> Optional[Dict]:
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Find a host that does **not** already run ``model_name`` and acquire a
         provider on it.
@@ -408,7 +410,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
         ----------
         model_name: str
             Model name.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             Candidate providers.
 
         Returns
@@ -433,7 +435,7 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
     # -----------------------------------------------------------------
     # Step 5 – bookkeeping after a successful acquisition
     # -----------------------------------------------------------------
-    def _record_selection(self, model_name: str, provider: Dict) -> None:
+    def _record_selection(self, model_name: str, provider: Dict[str, Any]) -> None:
         """
         Store the chosen host as the *last host* and update bookkeeping
         structures.
