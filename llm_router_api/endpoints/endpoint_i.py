@@ -548,7 +548,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
     Names of parameters that are accepted but not required.
     """
 
-    SYSTEM_PROMPT_NAME = {"pl": None, "en": None}
+    SYSTEM_PROMPT_NAME: Optional[Dict[str, Any]] = {"pl": None, "en": None}
     """
     Mapping of language codes to system‑prompt identifiers.
     """
