@@ -632,7 +632,9 @@ class AsyncLLMRouterClient:
             historical_messages=historical_messages,
             texts=texts,
             enumerated_documents=enumerated_documents,
-            system_prompt_with_enumerated_documents=system_prompt_with_enumerated_documents,
+            system_prompt_with_enumerated_documents=(
+                system_prompt_with_enumerated_documents
+            ),
             system_prompt=system_prompt,
             question_str=question_str,
             temperature=temperature,

@@ -315,7 +315,8 @@ class GenerativeAnswerModel(GenerativeOptionsModel):
         else:
             if self.enumerated_documents is not None:
                 raise ValueError(
-                    "enumerated_documents requires system_prompt_with_enumerated_documents=True"
+                    "enumerated_documents requires "
+                    "system_prompt_with_enumerated_documents=True"
                 )
             if self.texts is None:
                 raise ValueError("texts is required for legacy context")
