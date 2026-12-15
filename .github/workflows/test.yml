@@ -25,3 +25,10 @@ jobs:
 
   version-consistency:
     uses: ./.github/workflows/version-consistency.yml
+    # The called workflow syncs the Helm `appVersion` back onto the branch and
+    # pushes, so it requests `contents: write` — and a reusable workflow may
+    # not ask for more than the caller allows.  Without this grant the whole
+    # workflow file fails validation and *no* job runs ("The workflow is
+    # requesting 'contents: write', but is only allowed 'contents: read'").
+    permissions:
+      contents: write

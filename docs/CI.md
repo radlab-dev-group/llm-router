@@ -163,6 +163,10 @@ is what `secrets: inherit` does for `docker` and `pypi` in `build.yml` — keep 
 there when editing.
 `version-consistency` is the one exception: it requests `contents: write` to
 push its sync commit back onto the branch.
+Its callers (`test.yml`, `build.yml`) grant that at the job level, because a
+reusable workflow may not ask for more than the caller allows — and an
+over-reaching request fails the *caller's* file validation, so one greedy job
+used to take every other job down with it.
 
 ## Release flow
 
