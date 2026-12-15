@@ -10,7 +10,7 @@
 
 black .
 
-flake8 . --exclude="*/tests/*"
+flake8 .
 
 pylint ./llm_router_api --ignore=tests
 pylint ./llm_router_cli --ignore=tests

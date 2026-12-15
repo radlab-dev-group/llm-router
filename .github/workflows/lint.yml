@@ -39,6 +39,32 @@ jobs:
         if: inputs.run-formatter
         run: black --check --diff .
 
+  # flake8 is the one linter with a zero-finding code base, so it gets a hard
+  # gate instead of a ratchet: every finding fails the build. The exclude list
+  # lives in `tox.ini` and `flake8 .` is the single command CI and check-dev.sh
+  # both run, so the two cannot drift apart.
+  flake8:
+    name: Lint (flake8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+
+      - name: Install flake8
+        run: pip install --upgrade flake8
+
+      - name: Lint
+        run: flake8 .
+
   # mypy / pylint / bandit, configured in this repo for a long time and never
   # run.  The code is too far behind for a hard gate, so each package carries a
   # baseline in `scripts/lint-baselines.txt` and only *additional* findings fail

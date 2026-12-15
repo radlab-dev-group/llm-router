@@ -130,7 +130,9 @@ bash check-dev.sh
 
 - It runs the tools **unpinned and unfiltered** — every finding is printed, the
   ratchet is not applied. CI is the gate; locally you see the whole picture.
-- It also runs `flake8` (config in `tox.ini`), which CI does not run.
+- It also runs `flake8` (config in `tox.ini`), which CI gates as a hard check:
+  flake8 is the one linter whose code base is at zero findings, so every
+  finding fails the build instead of being baselined.
 
 If the release interpreter is not your local one, the closest single command to
 the coverage job is:
