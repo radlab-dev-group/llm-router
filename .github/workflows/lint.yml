@@ -65,6 +65,37 @@ jobs:
       - name: Lint
         run: flake8 .
 
+  # The chart had no validation job, which is why chart regressions (an
+  # unrendered image.tag template, an appVersion three releases behind) reached
+  # main; `version-consistency` covers the version half, this covers the
+  # rendering: lint, template, and the rendered image tag must be the .version.
+  helm:
+    name: Lint (helm lint + template)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: v3.12.3
+
+      - name: Lint and template
+        run: |
+          helm lint helm_charts/llm-router
+          helm template llm-router helm_charts/llm-router > /tmp/rendered.yaml
+
+      - name: The rendered image tag is the .version
+        run: |
+          version="$(tr -d '[:space:]' < .version)"
+          if ! grep -q "quay.io/radlab/llm-router:${version}" /tmp/rendered.yaml; then
+            echo "::error::the rendered Deployment does not pull quay.io/radlab/llm-router:${version}"
+            grep -n "image:" /tmp/rendered.yaml || true
+            exit 1
+          fi
+
   # mypy / pylint / bandit, configured in this repo for a long time and never
   # run.  The code is too far behind for a hard gate, so each package carries a
   # baseline in `scripts/lint-baselines.txt` and only *additional* findings fail
