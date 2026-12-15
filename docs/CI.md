@@ -61,10 +61,12 @@ plumbing is configured, so the floor covers in-process execution only.
   `pyproject.toml`). This is a hard gate: the tree must be formatted.
 - `static-analysis`: a `mypy | pylint | bandit` matrix, each enforced through
   `scripts/lint-gate.sh` (see the ratchet below).
-- `helm`: `helm lint` + `helm template` over the chart, plus one assertion
-  that ties the rendering to the version source: the rendered Deployment must
-  pull `quay.io/radlab/llm-router:<.version>`. The chart had no validation
-  job, which is how chart regressions reached `main` before.
+- `helm`: `helm dependency build` (the redis subchart lives in the gitignored
+  `charts/`; `Chart.lock` pins its digest), then `helm lint` + `helm template`
+  over the chart, plus one assertion that ties the rendering to the version
+  source: the rendered Deployment must pull `quay.io/radlab/llm-router:<.version>`.
+  The chart had no validation job, which is how chart regressions reached
+  `main` before.
 - `pip-audit`: audits `requirements.lock` — the exact version set the Docker
   image installs — against the advisory databases, without installing
   anything.  A known-vulnerable pin fails the build; paying it down means
