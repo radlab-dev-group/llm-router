@@ -68,6 +68,13 @@ additionally rejects a Helm `image.tag` that contains a `{{ … }}` placeholder,
 because `values.yaml` is not a Go template and such a value reaches the
 Deployment verbatim (`ImagePullBackOff` on a default install).
 
+On branch and pull-request runs the workflow first runs
+`scripts/version-sync.sh`, which rewrites `appVersion` from `.version` and
+commits the fix back onto the branch, so a version bump never has to remember
+the chart — the gate finds the drift and the bot pays it. On tag pushes
+nothing is committed (a commit made after a tag exists is not *in* the tag), so
+the comparison stays strict there and drift fails the release.
+
 ### Docker and PyPI (`docker.yml`, `pypi.yml`)
 
 Both run on the self-hosted `builder` runner label, both re-run the test suite
@@ -154,6 +161,8 @@ All workflows request `permissions: contents: read` and nothing more. Called
 workflows do not see the caller's secrets unless the caller passes them, which
 is what `secrets: inherit` does for `docker` and `pypi` in `build.yml` — keep it
 there when editing.
+`version-consistency` is the one exception: it requests `contents: write` to
+push its sync commit back onto the branch.
 
 ## Release flow
 
@@ -164,6 +173,11 @@ there when editing.
    `appVersion` and fails on drift.
 3. Tag `vX.Y.Z` (the tag must match `.version`) and push it. `Build` runs the
    four gates and then publishes the image and the PyPI packages.
+
+The chart half of step 1 is optional: on the pull request,
+`version-consistency` rewrites `Chart.yaml` `appVersion` from `.version` and
+commits it back, so bumping `.version` alone is enough before the merge. Step
+3 stays strict — after the tag exists, no commit can repair drift anymore.
 
 ## Known gaps
 
