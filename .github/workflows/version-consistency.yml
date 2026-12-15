@@ -24,7 +24,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Sync the chart appVersion (branch and PR runs)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
