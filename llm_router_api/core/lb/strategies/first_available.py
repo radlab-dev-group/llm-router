@@ -108,9 +108,9 @@ class FirstAvailableStrategy(RedisBasedStrategy):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Acquire a provider for *model_name* from the supplied ``providers`` list.
 
@@ -123,7 +123,7 @@ class FirstAvailableStrategy(RedisBasedStrategy):
         ----------
         model_name : str
             Identifier of the model for which a provider is required.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             A list of provider configuration dictionaries.  Each dictionary must
             contain the information required by :meth:`_provider_field` to build a
             unique Redis hash field name.
@@ -179,7 +179,7 @@ class FirstAvailableStrategy(RedisBasedStrategy):
     def put_provider(
         self,
         model_name: str,
-        provider: Dict,
+        provider: Dict[str, Any],
         options: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
@@ -214,11 +214,11 @@ class FirstAvailableStrategy(RedisBasedStrategy):
     def _acquire_provider_step(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         is_random: bool,
         redis_key: str,
         start_time: float,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Perform one iteration of the provider‑acquisition loop.
 

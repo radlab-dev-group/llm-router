@@ -191,9 +191,7 @@ class FlaskEngine:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.stop()
 
-    def prepare_flask_app(
-        self,
-    ):
+    def prepare_flask_app(self) -> Flask:
         """
         Create and configure the Flask application.
 
@@ -384,7 +382,7 @@ class FlaskEngine:
         )
         auth_logger.info("[AUTH] Auth system initialized successfully")
 
-    def _register_auth_metrics(self):
+    def _register_auth_metrics(self) -> None:
         """
         Register auth Prometheus metrics.
         """
@@ -477,7 +475,7 @@ class FlaskEngine:
         if hasattr(self, "_provider_chooser"):
             self._provider_chooser.set_router_metrics(self._router_metrics)
 
-    def __auto_load_endpoints(self, base_class: Type[EndpointI]):
+    def __auto_load_endpoints(self, base_class: Type[EndpointI]) -> List[EndpointI]:
         """
         Discover and instantiate all concrete ``EndpointI`` subclasses
         found in the ``llm_router_api.endpoints`` package.
@@ -512,7 +510,7 @@ class FlaskEngine:
         return instances
 
     @staticmethod
-    def __register_instances(application, instances: List[EndpointI]):
+    def __register_instances(application: Flask, instances: List[EndpointI]) -> None:
         """
         Register a collection of endpoint instances with a Flask application.
 

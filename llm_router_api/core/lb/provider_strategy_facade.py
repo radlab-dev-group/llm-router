@@ -26,6 +26,7 @@ from llm_router_api.base.constants import REST_API_LOG_LEVEL
 from llm_router_api.base.constants_base import BalanceStrategies
 
 from llm_router_api.core.lb.strategy_interface import ChooseProviderStrategyI
+from llm_router_api.core.router_metrics import RouterMetrics
 from llm_router_api.core.lb.strategies.first_available import FirstAvailableStrategy
 from llm_router_api.core.lb.strategies.first_available_optim import (
     FirstAvailableOptimStrategy,
@@ -234,8 +235,11 @@ class ProviderStrategyFacade:
         return _cls(**kwargs)
 
     def get_provider(
-        self, model_name: str, providers: List[Dict], options: Optional[Dict] = None
-    ) -> Dict:
+        self,
+        model_name: str,
+        providers: List[Dict[str, Any]],
+        options: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         """
         Choose a provider for *model_name* from
         *providers* using the configured strategy.
@@ -247,9 +251,9 @@ class ProviderStrategyFacade:
         ----------
         model_name : str
             The name of the model for which a provider is required.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             A list of provider configuration dictionaries.
-        options: Optional[Dict], Default is ``None``.
+        options: Optional[Dict[str, Any]], Default is ``None``.
             Additional options to pass to ``self.strategy.choose``.
 
         Returns
@@ -283,7 +287,7 @@ class ProviderStrategyFacade:
         return result
 
     def has_available_provider(
-        self, model_name: str, providers: List[Dict]
+        self, model_name: str, providers: List[Dict[str, Any]]
     ) -> Optional[bool]:
         """
         Non‑blocking availability probe delegated to the active strategy.
@@ -292,7 +296,7 @@ class ProviderStrategyFacade:
         ----------
         model_name : str
             The model to inspect.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             Configured providers of the model.
 
         Returns
@@ -313,7 +317,7 @@ class ProviderStrategyFacade:
             # intentional: an unavailable answer must degrade to "unknown".
             return None
 
-    def set_router_metrics(self, router_metrics) -> None:
+    def set_router_metrics(self, router_metrics: RouterMetrics) -> None:
         """
         Inject the RouterMetrics instance (called from engine.py after init).
         This avoids circular import issues at module load time.
@@ -339,7 +343,10 @@ class ProviderStrategyFacade:
             pass
 
     def put_provider(
-        self, model_name: str, provider: Dict, options: Optional[Dict] = None
+        self,
+        model_name: str,
+        provider: Dict[str, Any],
+        options: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
         Register or update a provider configuration for a given model.
