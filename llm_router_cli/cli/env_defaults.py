@@ -25,7 +25,10 @@ DEFAULT_LOG_FILENAME = "llm-router.log"
 #: Applied with :func:`os.environ.setdefault`, so the user's shell always wins.
 DEFAULT_ENV: Dict[str, str] = {
     # Logging
-    "LLM_ROUTER_IN_DEBUG": "1",
+    # Debug mode is loud (DEBUG level, verbose request logging); the shell
+    # wrapper bakes it off and the Dockerfile comment says so deliberately,
+    # so the mirror matches.  ``llm-router server start --debug`` opts back in.
+    "LLM_ROUTER_IN_DEBUG": "0",
     "LLM_ROUTER_VERBOSE": "0",
     "LLM_ROUTER_MINIMUM": "1",
     "LLM_ROUTER_LOG_FILENAME": DEFAULT_LOG_FILENAME,
