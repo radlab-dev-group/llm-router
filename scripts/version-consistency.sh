@@ -58,7 +58,9 @@ if [[ "$IMAGE_TAG" == *'{{'* ]]; then
 fi
 
 if [[ "$fail" -ne 0 ]]; then
-  echo "::error::Version sources are out of sync - bump .version, the git tag and" \
+  echo "::error::Version sources are out of sync - scripts/version-sync.sh " \
+       "rewrites the chart appVersion from .version (the workflow runs it on" \
+       "branch and PR runs), or bump .version, the git tag and" \
        "$CHART appVersion together."
   exit 1
 fi

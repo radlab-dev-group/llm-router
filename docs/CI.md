@@ -31,10 +31,11 @@ Matrix of **3 suites × 5 interpreters**: `api` (`llm_router_api/tests`),
 3.10, 3.11, 3.12, 3.13 and 3.14. Each cell runs
 `pytest <suite> -q -p no:cacheprovider`.
 
-`setup.py` promises `>=3.10`, so the older interpreters are checked — but only
-the release interpreter gates the branch. A matrix entry with `gating: false`
-reports failure without blocking (`continue-on-error`); flip it to
-`gating: true` once a version has been seen green to make it a hard requirement.
+`setup.py` promises `>=3.10`, so the older interpreters are checked — and the
+promise is what gates the branch: the *oldest* supported interpreter (3.10) has
+`gating: true`, because it is the one that breaks first and silently. A matrix
+entry with `gating: false` reports failure without blocking
+(`continue-on-error`).
 
 The manual smoke scripts under `examples/integration/` are **not** part of this:
 they require a live router, so nothing here runs them.
@@ -66,6 +67,13 @@ must equal the Helm chart's `appVersion`, and on a tag push also the git tag. It
 additionally rejects a Helm `image.tag` that contains a `{{ … }}` placeholder,
 because `values.yaml` is not a Go template and such a value reaches the
 Deployment verbatim (`ImagePullBackOff` on a default install).
+
+On branch and pull-request runs the workflow first runs
+`scripts/version-sync.sh`, which rewrites `appVersion` from `.version` and
+commits the fix back onto the branch, so a version bump never has to remember
+the chart — the gate finds the drift and the bot pays it. On tag pushes
+nothing is committed (a commit made after a tag exists is not *in* the tag), so
+the comparison stays strict there and drift fails the release.
 
 ### Docker and PyPI (`docker.yml`, `pypi.yml`)
 
@@ -130,7 +138,9 @@ bash check-dev.sh
 
 - It runs the tools **unpinned and unfiltered** — every finding is printed, the
   ratchet is not applied. CI is the gate; locally you see the whole picture.
-- It also runs `flake8` (config in `tox.ini`), which CI does not run.
+- It also runs `flake8` (config in `tox.ini`), which CI gates as a hard check:
+  flake8 is the one linter whose code base is at zero findings, so every
+  finding fails the build instead of being baselined.
 
 If the release interpreter is not your local one, the closest single command to
 the coverage job is:
@@ -151,6 +161,8 @@ All workflows request `permissions: contents: read` and nothing more. Called
 workflows do not see the caller's secrets unless the caller passes them, which
 is what `secrets: inherit` does for `docker` and `pypi` in `build.yml` — keep it
 there when editing.
+`version-consistency` is the one exception: it requests `contents: write` to
+push its sync commit back onto the branch.
 
 ## Release flow
 
@@ -161,6 +173,11 @@ there when editing.
    `appVersion` and fails on drift.
 3. Tag `vX.Y.Z` (the tag must match `.version`) and push it. `Build` runs the
    four gates and then publishes the image and the PyPI packages.
+
+The chart half of step 1 is optional: on the pull request,
+`version-consistency` rewrites `Chart.yaml` `appVersion` from `.version` and
+commits it back, so bumping `.version` alone is enough before the merge. Step
+3 stays strict — after the tag exists, no commit can repair drift anymore.
 
 ## Known gaps
 

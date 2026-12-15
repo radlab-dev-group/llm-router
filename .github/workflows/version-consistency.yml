@@ -5,13 +5,18 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 # The version has one source of truth (`.version`, read by `setup.py` for the
-# PyPI release and `run-docker.sh` for the image tag).  On tag pushes the git
-# tag, the `.version` file and the Helm `appVersion` must all agree; on
-# branch/PR runs the tag-less sources are compared with each other, so an
-# in-flight version bump that is not tagged yet never blocks a PR.
+# PyPI release and `run-docker.sh` for the image tag).  On branch and
+# pull-request runs `scripts/version-sync.sh` rewrites the Helm chart's
+# `appVersion` from `.version` and commits the fix back onto the branch, so a
+# bump never has to remember the chart.  On tag pushes nothing is committed (a
+# commit made after a tag exists is not *in* the tag): there the strict
+# comparison is the gate, and drift means the three sources were bumped apart.
+#
+# The push back is same-repo only — a fork PR would fail this job instead of
+# self-healing, which is a visible enough signal for a single-org repository.
 jobs:
   version-consistency:
     name: Version consistency (.version / tag / Helm appVersion)
@@ -20,6 +25,22 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Sync the chart appVersion (branch and PR runs)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          bash scripts/version-sync.sh
+          if git diff --quiet -- helm_charts/llm-router/Chart.yaml; then
+            echo "Chart.yaml already in sync - nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(chart): the appVersion, synced to .version" \
+            -- helm_charts/llm-router/Chart.yaml
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          git push origin "HEAD:$branch"
+          echo "Pushed the sync commit to '$branch'."
 
       - name: Check version sources
         run: bash scripts/version-consistency.sh

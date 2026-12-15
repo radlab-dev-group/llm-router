@@ -13,9 +13,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # `setup.py` promises Python >= 3.10 while every job here used to run on the
-    # release interpreter alone, so nothing checked that promise. The older
-    # interpreters now report without gating the branch: set `gating: true` for
-    # a version once it has been green, and it becomes a hard requirement.
+    # release interpreter alone, so nothing checked that promise. The promise
+    # has the sharp end: the *oldest* supported interpreter is the one that
+    # breaks first and silently, so 3.10 gates the branch and the newer ones
+    # report without gating it. Flip `gating` to the release interpreter when
+    # a newer version should become the hard requirement.
     continue-on-error: ${{ ! matrix.python.gating }}
     strategy:
       fail-fast: false
@@ -29,7 +31,7 @@ jobs:
             path: llm_router_cli/tests
         python:
           - version: "3.10"
-            gating: false
+            gating: true
           - version: "3.11"
             gating: false
           - version: "3.12"
@@ -37,7 +39,7 @@ jobs:
           - version: "3.13"
             gating: false
           - version: "3.14"
-            gating: true
+            gating: false
 
     steps:
       - name: Checkout repository
