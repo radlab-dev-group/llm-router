@@ -14,7 +14,7 @@ import contextlib
 
 from enum import Enum, auto
 from requests import Response
-from typing import Callable, Dict, Any, Iterator, List, Optional
+from typing import Callable, Dict, Any, Iterator, List, Optional, cast
 
 from llm_router_api.base.constants_base import OPENAI_COMPATIBLE_PROVIDERS
 from llm_router_api.core.api_types.bedrock import BedrockConverters
@@ -440,7 +440,10 @@ class StreamHandler:
         def _rewrite_event(
             event: Dict[str, Any],
         ) -> Optional[Dict[str, Any]]:
-            return rewrite(event=event, mapping=mapping)
+            return cast(
+                Optional[Dict[str, Any]],
+                rewrite(event=event, mapping=mapping),
+            )
 
         return _rewrite_event
 
@@ -1161,7 +1164,7 @@ class StreamHandler:
                                 continue
 
                             # Build a base SSE chunk
-                            base = {
+                            base: Dict[str, Any] = {
                                 "id": "chatcmpl-"
                                 + datetime.datetime.now().strftime("%Y%m%d%H%M%S"),
                                 "object": "chat.completion.chunk",

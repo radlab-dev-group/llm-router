@@ -16,6 +16,7 @@ from typing import (
     Iterable,
     Any,
     Dict,
+    Literal,
     Set,
     Tuple,
     Optional,
@@ -278,11 +279,12 @@ class FlaskEndpointRegistrar:
         """
         return self
 
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Literal[False]:
         """
         Exit the runtime context.
 
         No special cleanup is required for the registrar, so we simply return
-        ``False`` to propagate any exception that occurred inside the `with` block.
+        ``False`` to propagate any exception that occurred inside the `with`
+        block.
         """
         return False

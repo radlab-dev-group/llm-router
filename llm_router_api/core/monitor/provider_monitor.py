@@ -219,7 +219,12 @@ class RedisProviderMonitor:
                 continue
 
             self.logger.debug("[provider-monitor] keys to check: %s", keys)
-            for providers_key in keys:
+            for raw_key in keys:
+                # Redis may hand the key back as bytes — decode once, then the
+                # model name and the availability key are plain strings.
+                providers_key = (
+                    raw_key.decode() if isinstance(raw_key, bytes) else raw_key
+                )
                 # Extract model name from key
                 model_name = providers_key.replace(f"{self._monitor_key()}:", "")
                 avail_key = f"{self._availability_key()}:{model_name}"

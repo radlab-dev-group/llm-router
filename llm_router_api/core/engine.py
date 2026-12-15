@@ -23,7 +23,7 @@ import atexit
 import traceback
 
 from flask import Flask
-from typing import Any, List, Optional, Type
+from typing import Any, Dict, List, Optional, Type, cast
 
 from rdl_ml_utils.utils.logger import prepare_logger
 
@@ -241,7 +241,9 @@ class FlaskEngine:
         try:
             self.__register_instances(
                 application=flask_app,
-                instances=self.__auto_load_endpoints(base_class=EndpointI),
+                instances=self.__auto_load_endpoints(
+                    base_class=cast(Type[Any], EndpointI)
+                ),
             )
         except RuntimeError as exc:
             raise RuntimeError(f"Failed to register endpoints: {exc}") from exc
@@ -302,7 +304,7 @@ class FlaskEngine:
         auth_logger.info("[AUTH] Authentication is ENABLED")
 
         # 1. Create the key store
-        store_kwargs = {}
+        store_kwargs: Dict[str, Any] = {}
         if LLM_ROUTER_AUTH_KEY_STORE == "vault":
             store_kwargs = {
                 "addr": LLM_ROUTER_AUTH_VAULT_ADDR,

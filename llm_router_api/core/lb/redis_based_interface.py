@@ -97,7 +97,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
         self,
         models_config_path: str,
         redis_host: str = REDIS_HOST,
-        redis_password: str = REDIS_PASSWORD,
+        redis_password: Optional[str] = REDIS_PASSWORD,
         redis_port: int = REDIS_PORT,
         redis_db: int = REDIS_DB,
         redis_protocol: int = REDIS_PROTOCOL,
@@ -205,7 +205,7 @@ class RedisBasedStrategy(ChooseProviderStrategyI, ABC):
 
         # self._print_provider_status(redis_key, providers)
 
-        is_random = options and options.get("random_choice", False)
+        is_random = bool(options and options.get("random_choice", False))
         return redis_key, is_random
 
     def _get_redis_key(self, model_name: str) -> str:

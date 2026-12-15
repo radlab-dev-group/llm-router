@@ -55,7 +55,7 @@ class AnthropicChatHandler(PassthroughI):
         Convert response to OpenAI-compatible format if it's already Anthropic,
         OR convert to Anthropic format if it's OpenAI/Ollama (reverse proxy case).
         """
-        resp_json = response.json()
+        resp_json: Dict[str, Any] = response.json()
 
         if "message" in resp_json:
             return AnthropicConverters.FromOllama.convert_response(resp_json)

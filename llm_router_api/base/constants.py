@@ -286,7 +286,7 @@ REDIS_PORT = int(os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}REDIS_PORT", 63
 # Redis database number
 REDIS_DB = int(os.environ.get(f"{_DontChangeMe.MAIN_ENV_PREFIX}REDIS_DB", 0))
 # Redis password
-REDIS_PASSWORD = os.environ.get(
+REDIS_PASSWORD: Optional[str] = os.environ.get(
     f"{_DontChangeMe.MAIN_ENV_PREFIX}REDIS_PASSWORD", ""
 ).strip()
 if not REDIS_PASSWORD:

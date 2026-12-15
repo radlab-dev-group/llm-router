@@ -117,7 +117,7 @@ class KeepAlive:
             )
             return
 
-        payload = {
+        payload: Dict[str, Any] = {
             "stream": False,
             "model": api_model_name,
             "messages": [{"role": "user", "content": req.prompt}],

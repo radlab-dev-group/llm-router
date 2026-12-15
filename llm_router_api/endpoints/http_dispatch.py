@@ -21,7 +21,7 @@ import time
 import random
 import logging
 
-from typing import Any, Dict, Iterator, List, Optional, Tuple, Type
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Type, cast
 
 from llm_router_api.core.errors import (
     ProviderStreamError,
@@ -133,7 +133,7 @@ class HttpDispatch:
     # Dynamic lookups (resolved at call time, like the original self.X refs)
     # ------------------------------------------------------------------
     def _logger(self) -> logging.Logger:
-        return self._endpoint.logger
+        return cast(logging.Logger, self._endpoint.logger)
 
     def _http_executor(self) -> Any:
         return self._endpoint.http_executor
@@ -155,13 +155,13 @@ class HttpDispatch:
         return self._endpoint.run_ep(**kwargs)
 
     def _call_for_each_user_msg(self) -> bool:
-        return self._endpoint.call_for_each_user_msg
+        return cast(bool, self._endpoint.call_for_each_user_msg)
 
     def _retry_policy(self) -> Type[Any]:
         policy = getattr(self._endpoint, "RetryResponse", None)
         if policy is not None:
-            return policy
-        return self._default_retry_policy or RetryPolicy
+            return cast(Type[Any], policy)
+        return cast(Type[Any], self._default_retry_policy or RetryPolicy)
 
     # ------------------------------------------------------------------
     # Core dispatch

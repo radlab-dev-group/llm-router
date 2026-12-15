@@ -3,7 +3,7 @@ from __future__ import annotations
 import pkgutil
 import importlib
 
-from typing import Iterable, Dict, Any, Optional, Callable, Type, List, Set
+from typing import Iterable, Dict, Any, Optional, Callable, Type, List, Set, cast
 
 from rdl_ml_utils.utils.logger import prepare_logger
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
@@ -142,8 +142,11 @@ class EndpointAutoLoader:
 
             try:
                 self._logger.debug("Instantiating %s", cls.__name__)
+                # The concrete endpoints take keyword-only defaults; the
+                # base-class __init__ signature is too strict to call here.
+                ctor = cast(Callable[..., EndpointI], cls)
                 instances.append(
-                    cls(
+                    ctor(
                         logger_level=self._logger_level,
                         logger_file_name=self._logger_file_name,
                         model_handler=self._model_handler,

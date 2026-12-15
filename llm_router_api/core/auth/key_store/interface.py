@@ -10,7 +10,9 @@ from __future__ import annotations
 import abc
 import asyncio
 
-from typing import Any, Coroutine, Dict, List, Optional
+from typing import Any, Coroutine, Dict, List, Optional, TypeVar
+
+_R = TypeVar("_R")
 
 
 class KeyStoreInterface(metaclass=abc.ABCMeta):
@@ -22,7 +24,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
     """
 
     @staticmethod
-    def _run_async(coro: Coroutine[Any, Any, Any]) -> Any:
+    def _run_async(coro: Coroutine[Any, Any, _R]) -> _R:
         """
         Run an async coroutine from a synchronous context.
 
@@ -63,6 +65,21 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
 
         Call this from synchronous contexts (e.g. Flask ``before_request``).
         Internally dispatches to the async method via the running event loop.
+        """
+
+    @abc.abstractmethod
+    async def get_key_by_plain(self, key_plain: str) -> Optional[Dict[str, Any]]:
+        """
+        Look up a key record by its **plaintext** value.
+
+        Concrete stores hash the plaintext and consult the reverse index
+        (bcrypt is randomised, so this cannot be a plain equality search).
+        """
+
+    @abc.abstractmethod
+    def get_key_by_plain_sync(self, key_plain: str) -> Optional[Dict[str, Any]]:
+        """
+        Synchronous version of :meth:`get_key_by_plain`.
         """
 
     @abc.abstractmethod

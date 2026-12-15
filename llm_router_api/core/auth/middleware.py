@@ -669,7 +669,7 @@ class AuthMiddleware:
         Sync version of last-used update.
         """
 
-        if hasattr(self._store, "update_last_used"):
+        if hasattr(self._store, "update_last_used_sync"):
             self._store.update_last_used_sync(key_id)
 
 

@@ -52,7 +52,7 @@ _MOD_CACHE: Dict[str, ModuleType] = {}
 
 def __getattr__(name: str) -> Any:
     submodule_path, attr_name = _EXPORTS.get(name, (None, None))
-    if submodule_path is None:
+    if submodule_path is None or attr_name is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
     mod = _MOD_CACHE.get(submodule_path)
@@ -62,5 +62,5 @@ def __getattr__(name: str) -> Any:
 
     val = getattr(mod, attr_name)
     # Cache the actual symbol so future lookups bypass __getattr__ entirely.
-    object.__setattr__(sys.modules[__name__], name, val)  # type: ignore[arg-type]
+    object.__setattr__(sys.modules[__name__], name, val)
     return val

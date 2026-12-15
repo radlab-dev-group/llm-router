@@ -150,7 +150,7 @@ class LLMRouterServicesMonitor:
             if response.status_code != 200:
                 return False
             json_body = response.json()
-            return json_body.get("response") == "pong"
+            return bool(json_body.get("response") == "pong")
         except (
             Exception
         ) as exc:  # noqa: BLE001 – any exception means the host is unavailable

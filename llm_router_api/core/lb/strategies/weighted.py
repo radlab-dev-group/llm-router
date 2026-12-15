@@ -29,7 +29,7 @@ import hashlib
 
 from collections import deque
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union, cast
 
 from llm_router_api.core.lb.lb_counters import LbCounters
 from llm_router_api.core.lb.strategy_interface import ChooseProviderStrategyI
@@ -436,8 +436,13 @@ class DynamicWeightedStrategy(WeightedStrategy):
         Dict
             The configuration dictionary of the selected provider.
         """
-        chosen_cfg = super().get_provider(
-            model_name=model_name, providers=providers, options=options
+        # The weighted selection always lands on a provider (or raises), but
+        # the interface it inherits from declares the value Optional.
+        chosen_cfg = cast(
+            Dict[str, Any],
+            super().get_provider(
+                model_name=model_name, providers=providers, options=options
+            ),
         )
 
         self.__latency_recording(chosen_cfg=chosen_cfg)

@@ -80,7 +80,7 @@ def _writes_to(handler: logging.Handler, path: str) -> bool:
     if base is None:
         return False
     try:
-        return os.path.realpath(base) == os.path.realpath(path)
+        return bool(os.path.realpath(base) == os.path.realpath(path))
     except OSError:
         return False
 
@@ -167,7 +167,7 @@ def run_gunicorn_server(
             "Gunicorn is not installed. Install it with: pip install gunicorn"
         ) from exc
 
-    class StandaloneApplication(BaseApplication):
+    class StandaloneApplication(BaseApplication):  # type: ignore[misc]
         """
         Gunicorn ``BaseApplication`` wrapper for a Flask app.
 

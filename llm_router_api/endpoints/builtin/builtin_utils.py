@@ -10,7 +10,7 @@ import os
 import re
 from contextvars import ContextVar
 
-from typing import Any, Dict, List, Optional, Type
+from typing import Any, Dict, List, Optional, Type, cast
 
 from requests import Response
 
@@ -243,8 +243,8 @@ class TextListUtilityEndpoint(EndpointWithHttpRequestI):
         Dict
             Normalised payload for the downstream service.
         """
-        options = self.MODEL_CLS(**params)
-        _payload = options.model_dump()
+        options = cast(Type[Any], self.MODEL_CLS)(**(params or {}))
+        _payload: Dict[str, Any] = options.model_dump()
         _payload["stream"] = _payload.get("stream", False)
         _payload["model"] = _payload["model_name"]
         _payload["messages"] = [
@@ -409,7 +409,7 @@ class GenerateQuestions(TextListUtilityEndpoint):
     @staticmethod
     def _prepare_response_for_generated_questions(
         texts: List[str], proper_texts_questions: List[List[str]]
-    ) -> List[Dict[str, List[List[str]]]]:
+    ) -> List[Dict[str, Any]]:
         """Pair each source text with its cleaned question list."""
         response = []
         for txt, questions in zip(texts, proper_texts_questions):
@@ -615,8 +615,8 @@ class GenerateArticleFromText(EndpointWithHttpRequestI):
         Dict
             Normalised payload for the downstream model.
         """
-        options = GenerateArticleFromTextModel(**params)
-        _payload = options.model_dump()
+        options = GenerateArticleFromTextModel(**(params or {}))
+        _payload: Dict[str, Any] = options.model_dump()
         _payload["stream"] = _payload.get("stream", False)
         _payload["model"] = _payload["model_name"]
         _payload["messages"] = [
@@ -704,8 +704,8 @@ class CreateFullArticleFromTexts(GenerateArticleFromText):
         Dict
             Normalised request payload.
         """
-        options = CreateFullArticleFromTextsModel(**params)
-        _payload = options.model_dump()
+        options = CreateFullArticleFromTextsModel(**(params or {}))
+        _payload: Dict[str, Any] = options.model_dump()
 
         map_prompt = {
             "##USER_Q_STR##": _payload["user_query"],
@@ -772,8 +772,8 @@ class GenerateArticleFromTexts(CreateFullArticleFromTexts):
         Build a payload that concatenates multiple source texts into a single
         user message. The model should return a short (~A4) article in Polish.
         """
-        options = GenerateArticleFromTextsModel(**params)
-        _payload = options.model_dump()
+        options = GenerateArticleFromTextsModel(**(params or {}))
+        _payload: Dict[str, Any] = options.model_dump()
 
         user_texts_str = "\n\n".join(
             t.strip() for t in _payload["texts"] if len(t.strip())
@@ -898,8 +898,8 @@ class GenerativeAnswer(GenerateArticleFromText):
         Dict
             Normalised request payload for the downstream model.
         """
-        options = GenerativeAnswerModel(**params)
-        _payload = options.model_dump()
+        options = GenerativeAnswerModel(**(params or {}))
+        _payload: Dict[str, Any] = options.model_dump()
         _payload["stream"] = _payload.get("stream", False)
         _payload["model"] = _payload["model_name"]
 
@@ -1008,7 +1008,7 @@ class GenerativeAnswer(GenerateArticleFromText):
             passages = list(texts or [])
         return "".join(f"{text}\n\n" for text in passages)
 
-    def _citation_system_prompt(self, language: str) -> Optional[str]:
+    def _citation_system_prompt(self, language: Optional[str]) -> Optional[str]:
         """Citation instructions, or ``None`` when this endpoint prompts them.
 
         ``GenerativeAnswerWithCitations`` already resolves the citation prompt
@@ -1020,10 +1020,12 @@ class GenerativeAnswer(GenerateArticleFromText):
             == self.SYSTEM_PROMPT_WITH_ENUMERATED_DOCUMENTS_NAME
         ):
             return None
-        if not self._prompt_handler:
+        if not self._prompt_handler or not language:
             return None
-        return self._prompt_handler.get_prompt(
-            self.SYSTEM_PROMPT_WITH_ENUMERATED_DOCUMENTS_NAME[language]
+        return str(
+            self._prompt_handler.get_prompt(
+                self.SYSTEM_PROMPT_WITH_ENUMERATED_DOCUMENTS_NAME[language]
+            )
         )
 
 
@@ -1057,8 +1059,11 @@ class GenerativeAnswerWithCitations(GenerativeAnswer):
 
     @EP.require_params
     def prepare_payload(self, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        return super().prepare_payload(
-            dict(params, system_prompt_with_enumerated_documents=True)
+        return cast(
+            Dict[str, Any],
+            super().prepare_payload(
+                dict(params or {}, system_prompt_with_enumerated_documents=True)
+            ),
         )
 
 
@@ -1095,8 +1100,8 @@ class RewriteQuery(GenerateArticleFromText):
 
     @EP.require_params
     def prepare_payload(self, params: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-        options = RewriteQueryModel(**params)
-        payload = options.model_dump()
+        options = RewriteQueryModel(**(params or {}))
+        payload: Dict[str, Any] = options.model_dump()
         payload["model"] = payload["model_name"]
         payload["stream"] = False
         payload["messages"] = _conversation_messages(
@@ -1195,8 +1200,8 @@ class GenerateLabel(EndpointWithHttpRequestI):
         Dict
             Normalised payload ready for the downstream model.
         """
-        options = GenerateLabelModel(**params)
-        _payload = options.model_dump()
+        options = GenerateLabelModel(**(params or {}))
+        _payload: Dict[str, Any] = options.model_dump()
 
         user_texts_str = "\n\n".join(
             t.strip() for t in _payload["texts"] if len(t.strip())

@@ -123,6 +123,6 @@ class FastTextMasking(EndpointWithHttpRequestI):
             ``{"text": <result>}`` where ``<result>`` is the
             masked version of the input text.
         """
-        options = FastMaskerModel(**params)
+        options = FastMaskerModel(**(params or {}))
         text, mappings = self._fast_masker.mask_text(text=options.text)
         return {"text": text, "mappings": mappings}

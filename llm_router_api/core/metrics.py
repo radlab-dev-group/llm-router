@@ -12,7 +12,7 @@ installed.
 import os
 import time
 
-from typing import Optional, Tuple
+from typing import Any, Optional, Tuple
 from flask import Flask, request, Response
 
 from rdl_ml_utils.utils.logger import prepare_logger
@@ -25,6 +25,12 @@ from llm_router_api.base.constants import USE_PROMETHEUS, REST_API_LOG_LEVEL
 # any metric objects are created.
 # ----------------------------------------------------------------------
 IS_PROMETHEUS_AVAILABLE = False
+_REGISTRY: Any = None
+Counter: Any = None  # pylint: disable=invalid-name
+Gauge: Any = None  # pylint: disable=invalid-name
+Histogram: Any = None  # pylint: disable=invalid-name
+generate_latest: Any = None  # pylint: disable=invalid-name
+CONTENT_TYPE_LATEST: Any = None
 try:
     # Directory where each worker stores its own *.db* files.
     # The path can be overridden via the ``PROMETHEUS_MULTIPROC_DIR``
@@ -48,13 +54,11 @@ try:
 
     # Dedicated registry that will aggregate the per‑process data.
     _REGISTRY = CollectorRegistry()
-    multiprocess.MultiProcessCollector(_REGISTRY)
+    multiprocess.MultiProcessCollector(_REGISTRY)  # type: ignore[no-untyped-call]
 
     IS_PROMETHEUS_AVAILABLE = True
 except ImportError:
-    _REGISTRY = None
-    Counter = Gauge = Histogram = generate_latest = CONTENT_TYPE_LATEST = None
-    IS_PROMETHEUS_AVAILABLE = False
+    pass
 
 
 if USE_PROMETHEUS and not IS_PROMETHEUS_AVAILABLE:
@@ -116,8 +120,8 @@ class PrometheusMetrics:
             use_default_config=True,
         )
 
-        self.REQUEST_COUNT = None
-        self.REQUEST_LATENCY = None
+        self.REQUEST_COUNT: Any = None
+        self.REQUEST_LATENCY: Any = None
 
         self._prepare_request_hooks()
         self._register_request_hooks()
@@ -234,7 +238,10 @@ class PrometheusMetrics:
 
         @self.flask_app.before_request
         def _start_timer() -> None:
-            request.start_time = time.time()
+            # ``start_time`` rides on the request object, not on ``self`` —
+            # this object is shared across concurrent requests, so an
+            # attribute here would be read as another request's start time.
+            setattr(request, "start_time", time.time())
             # Increment in‑progress gauge
             self.REQUEST_IN_PROGRESS.inc()
 
@@ -247,8 +254,9 @@ class PrometheusMetrics:
 
         @self.flask_app.after_request
         def _record_metrics(response: Response) -> Response:
-            if hasattr(request, "start_time"):
-                elapsed = time.time() - request.start_time
+            start_time = getattr(request, "start_time", None)
+            if start_time is not None:
+                elapsed = time.time() - start_time
                 self.REQUEST_LATENCY.labels(
                     method=request.method,
                     endpoint=request.path,

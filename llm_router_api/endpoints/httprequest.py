@@ -9,7 +9,7 @@ stream‑handling code easier to test/mocks.
 import requests
 
 from requests import Response
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional, cast
 
 from llm_router_api.core.http_session import get_http_session, http_timeout
 from llm_router_api.core.model_handler import ApiModel
@@ -84,12 +84,15 @@ class HttpRequestExecutor:
         )
 
         if call_for_each_user_msg:
-            return self._call_for_each_user_message(
-                ep_url=full_url,
-                system_message=system_msg,
-                params=params,
-                headers=headers,
-                api_model_provider=api_model_provider,
+            return cast(
+                Optional[Dict[str, Any] | Response],
+                self._call_for_each_user_message(
+                    ep_url=full_url,
+                    system_message=system_msg,
+                    params=params,
+                    headers=headers,
+                    api_model_provider=api_model_provider,
+                ),
             )
 
         params = ApiTypesDispatcher.request_body(
@@ -534,12 +537,15 @@ class HttpRequestExecutor:
         contents = []
         responses = []
         for payload, content in _payloads:
-            response = self._call_post_with_payload(
-                ep_url=ep_url,
-                params=payload,
-                return_raw_response=True,
-                headers=headers,
-                api_model_provider=api_model_provider,
+            response = cast(
+                Response,
+                self._call_post_with_payload(
+                    ep_url=ep_url,
+                    params=payload,
+                    return_raw_response=True,
+                    headers=headers,
+                    api_model_provider=api_model_provider,
+                ),
             )
             response.raise_for_status()
             contents.append(content)
@@ -611,8 +617,11 @@ class HttpRequestExecutor:
 
         if return_raw_response:
             return response
-        return self._endpoint.return_http_response(
-            response=response, api_model_provider=api_model_provider
+        return cast(
+            Optional[Dict[str, Any] | Response],
+            self._endpoint.return_http_response(
+                response=response, api_model_provider=api_model_provider
+            ),
         )
 
     def _call_get_with_payload(
@@ -647,6 +656,9 @@ class HttpRequestExecutor:
                 int(status_code),
             )
 
-        return self._endpoint.return_http_response(
-            response=response, api_model_provider=api_model_provider
+        return cast(
+            Optional[Dict[str, Any]],
+            self._endpoint.return_http_response(
+                response=response, api_model_provider=api_model_provider
+            ),
         )

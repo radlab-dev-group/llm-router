@@ -668,5 +668,5 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
         prefix = getattr(self, "strategy_prefix", "") or ""
         for suffix in (":last_host", ":hosts"):
             for key in self.redis_client.scan_iter(match=f"{prefix}*{suffix}"):
-                self.logger.debug(f"Removing {self} => {key} from redis")
+                self.logger.debug("Removing %s => %s from redis", self, key)
                 self.redis_client.delete(key)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import time
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 from llm_router_api.core.auth.policies import builtin as builtin_policies
 from llm_router_api.core.auth.key_store._record_helpers import rotation_grace_open
@@ -241,7 +241,7 @@ class PermissionEngine:
         )
 
     @staticmethod
-    def _ip_in_whitelist(client_ip: Optional[str], whitelist: List[Any]) -> bool:
+    def _ip_in_whitelist(client_ip: Optional[str], whitelist: Sequence[Any]) -> bool:
         """
         Return True if *client_ip* is covered by *whitelist* (IPs and/or CIDRs).
 

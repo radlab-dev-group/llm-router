@@ -46,7 +46,17 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, ClassVar, Dict, FrozenSet, IO, List, Optional, Tuple
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    IO,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+)
 
 from llm_router_cli.cli.commands.base import BaseCommand
 from llm_router_cli.cli.config_env import (
@@ -692,7 +702,7 @@ def resolve_instance_app_log(
     return str(path)
 
 
-def resolve_models_config_path(env: Dict[str, Any]) -> str:
+def resolve_models_config_path(env: Mapping[str, Any]) -> str:
     """
     Absolute path of the models configuration file.
 
