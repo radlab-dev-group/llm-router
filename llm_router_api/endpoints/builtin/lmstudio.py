@@ -75,7 +75,7 @@ class LmStudioModelsHandler(PassthroughI):
         """
         return self.__proper_models_list_format()
 
-    def __proper_models_list_format(self):
+    def __proper_models_list_format(self) -> Dict[str, Any]:
         _models_data = self._api_type_dispatcher.tags(
             models_config=(
                 self._model_handler.list_active_models()
@@ -124,9 +124,9 @@ class LLMStudioChatV0Handler(OpenAIResponseHandler):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="v0/chat/completions",
-        direct_return=False,
-    ):
+        ep_name: str = "v0/chat/completions",
+        direct_return: bool = False,
+    ) -> None:
         """
         Initialize the completion endpoint.
 

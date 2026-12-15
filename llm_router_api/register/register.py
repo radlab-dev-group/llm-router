@@ -146,7 +146,7 @@ class FlaskEndpointRegistrar:
         )
 
     def _make_view(self, endpoint: EndpointI) -> Callable[[], Any]:
-        def handler():
+        def handler() -> Any:
             try:
                 params = self._extract_params(endpoint.method)
             except Exception as exc:
@@ -278,7 +278,7 @@ class FlaskEndpointRegistrar:
         """
         return self
 
-    def __exit__(self, exc_type, exc_val, exc_tb) -> bool:
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> bool:
         """
         Exit the runtime context.
 

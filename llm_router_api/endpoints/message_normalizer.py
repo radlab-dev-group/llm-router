@@ -126,7 +126,7 @@ def messages_need_fix(messages: List[Any]) -> bool:
     return False
 
 
-def build_alternating_messages(messages: List[Any]) -> List[Dict]:
+def build_alternating_messages(messages: List[Any]) -> List[Dict[str, Any]]:
     """
     Rebuild the *messages* list so that it starts with a single folded
     ``system`` message followed by a strictly alternating dialogue.

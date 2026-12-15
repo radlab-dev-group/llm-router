@@ -82,7 +82,7 @@ class ApiModel:
     fake: bool = False
 
     @staticmethod
-    def from_config(name: str, cfg: Dict) -> "ApiModel":
+    def from_config(name: str, cfg: Dict[str, Any]) -> "ApiModel":
         """
         Build an ApiModel instance from a single model configuration entry.
 
@@ -480,7 +480,7 @@ class ModelHandler:
     def put_model_provider(
         self,
         model_name: str,
-        provider: dict,
+        provider: Dict[str, Any],
         options: Optional[Dict[str, Any]] = None,
     ) -> None:
         """

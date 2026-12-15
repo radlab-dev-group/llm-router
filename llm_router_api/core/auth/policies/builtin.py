@@ -20,7 +20,7 @@ import threading
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from llm_router_api.core.auth.policies.model import (
     EndpointPermission,
@@ -43,7 +43,7 @@ def custom_policies_file() -> Path:
     return Path.home() / ".llm-router" / "configs" / "auth" / "custom-policies.json"
 
 
-def _normalize_policy(data: Dict) -> EndpointPolicy:
+def _normalize_policy(data: Dict[str, Any]) -> EndpointPolicy:
     """Rebuild an :class:`EndpointPolicy` from a plain JSON-style dict."""
     if not isinstance(data, dict):
         raise ValueError("policy definition must be a JSON object")

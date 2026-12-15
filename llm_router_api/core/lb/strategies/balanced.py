@@ -35,9 +35,9 @@ class LoadBalancedStrategy(ChooseProviderStrategyI):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         if not providers:
             raise ValueError(f"No providers configured for model '{model_name}'")
 

@@ -2,7 +2,9 @@
 Anthropic-specific endpoint implementations.
 """
 
-from typing import List, Optional
+from requests import Response
+
+from typing import Any, Dict, List, Optional
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
 
@@ -27,12 +29,12 @@ class AnthropicChatHandler(PassthroughI):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="v1/messages",
-        method="POST",
+        ep_name: str = "v1/messages",
+        method: str = "POST",
         dont_add_api_prefix: bool = True,
         api_types: Optional[List[str]] = None,
         direct_return: bool = False,
-    ):
+    ) -> None:
         super().__init__(
             ep_name=ep_name,
             logger_level=logger_level,
@@ -48,7 +50,7 @@ class AnthropicChatHandler(PassthroughI):
         self._prepare_response_function = self._convert_response
 
     @staticmethod
-    def _convert_response(response):
+    def _convert_response(response: Response) -> Dict[str, Any]:
         """
         Convert response to OpenAI-compatible format if it's already Anthropic,
         OR convert to Anthropic format if it's OpenAI/Ollama (reverse proxy case).

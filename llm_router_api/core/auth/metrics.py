@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 
+from typing import Any
+
 from llm_router_api.core.metrics_handler import MetricsHandler
 
 IS_PROMETHEUS_AVAILABLE = False
@@ -40,7 +42,7 @@ class AuthMetrics:
     Prometheus metrics for authentication.
     """
 
-    def __init__(self, registry=None) -> None:
+    def __init__(self, registry: Any = None) -> None:
         if not IS_PROMETHEUS_AVAILABLE:
             self._registry = None
             return
