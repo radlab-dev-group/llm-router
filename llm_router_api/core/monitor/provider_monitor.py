@@ -11,7 +11,7 @@ import json
 import logging
 import threading
 
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from llm_router_api.core.api_types.dispatcher import ApiTypesDispatcher
 from llm_router_api.core.http_session import get_probe_session
@@ -85,7 +85,7 @@ class RedisProviderMonitor:
         self._thread.start()
 
     @property
-    def check_interval(self):
+    def check_interval(self) -> float:
         """
         Return the current health‑check interval in seconds.
         """
@@ -102,7 +102,9 @@ class RedisProviderMonitor:
         self._stop_event.set()
         self._thread.join(timeout=1)
 
-    def add_providers(self, model_name: str, providers: List[Dict]) -> None:
+    def add_providers(
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> None:
         """
         Register providers for a model.
 
@@ -115,7 +117,7 @@ class RedisProviderMonitor:
         ----------
         model_name : str
             Name of the model to which the providers belong.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             List of provider configuration dictionaries.
         """
         providers_key = self._monitor_model_key(model_name=model_name)
@@ -131,7 +133,7 @@ class RedisProviderMonitor:
 
     def get_providers(
         self, model_name: str, only_active: bool = False
-    ) -> List[Dict]:
+    ) -> List[Dict[str, Any]]:
         """
         Retrieve the list of providers that were registered for *model_name*.
 
@@ -147,7 +149,7 @@ class RedisProviderMonitor:
 
         Returns
         -------
-        List[Dict]
+        List[Dict[str, Any]]
             List of provider dictionaries.
         """
         providers_key = self._monitor_model_key(model_name=model_name)
@@ -328,7 +330,7 @@ class RedisProviderMonitor:
         return f"server_error_{status_code}"
 
     def _check_and_update_status(
-        self, provider: Dict, avail_key: str, model_name: str = ""
+        self, provider: Dict[str, Any], avail_key: str, model_name: str = ""
     ) -> None:
         """
         Perform a health‑check for a single provider and store the result

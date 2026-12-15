@@ -61,7 +61,7 @@ import uuid
 import logging
 import threading
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from llm_router_api.base.constants import (
     REDIS_HOST,
@@ -237,7 +237,7 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
     # -----------------------------------------------------------------
     # Key / field helpers for the worker-slot leases
     # -----------------------------------------------------------------
-    def _in_use_key(self, model_name: str, provider: Dict) -> str:
+    def _in_use_key(self, model_name: str, provider: Dict[str, Any]) -> str:
         """
         Redis sorted-set key holding the live worker-slot leases of *provider*.
 
@@ -255,7 +255,7 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
         key = self._get_redis_key(model_name)
         return f"{key}:in_use:{self._provider_key(provider)}"
 
-    def _busy_count(self, model_name: str, provider: Dict) -> int:
+    def _busy_count(self, model_name: str, provider: Dict[str, Any]) -> int:
         """
         Number of live (not yet expired) slots currently held on *provider*.
         """
@@ -263,7 +263,9 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
             self._provider_key(provider), 0
         )
 
-    def _busy_counts(self, model_name: str, providers: List[Dict]) -> Dict[str, int]:
+    def _busy_counts(
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> Dict[str, int]:
         """
         Live slot count per provider, fetched in a single round trip.
 
@@ -318,7 +320,9 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
     # -----------------------------------------------------------------
     # Overridden acquisition / release (worker slots instead of a lock)
     # -----------------------------------------------------------------
-    def _try_acquire(self, model_name: str, provider: Dict) -> Optional[Dict]:
+    def _try_acquire(
+        self, model_name: str, provider: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
         """
         Atomically claim one worker slot of *provider* for *model_name*.
 
@@ -384,7 +388,7 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
     def put_provider(
         self,
         model_name: str,
-        provider: Dict,
+        provider: Dict[str, Any],
         options: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
@@ -513,7 +517,9 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
     # -----------------------------------------------------------------
     # Step 1 – least loaded provider with a free worker slot
     # -----------------------------------------------------------------
-    def _optimization_steps(self) -> tuple:
+    def _optimization_steps(
+        self,
+    ) -> Tuple[Callable[..., Optional[Dict[str, Any]]], ...]:
         """
         Optimisation steps of this strategy.
 
@@ -544,8 +550,8 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
         )
 
     def _step4_least_loaded(
-        self, model_name: str, providers: List[Dict]
-    ) -> Optional[Dict]:
+        self, model_name: str, providers: List[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Pick the least loaded active provider that still has a free slot.
 
@@ -576,7 +582,7 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
         ----------
         model_name: str
             Model name.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             Candidate providers.
 
         Returns
@@ -605,7 +611,7 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
         config_order = {key: i for i, key in enumerate(configured)}
         busy = self._busy_counts(model_name, active_providers)
 
-        ranked: List[Tuple[int, int, int, Dict]] = []
+        ranked: List[Tuple[int, int, int, Dict[str, Any]]] = []
         for snapshot in active_providers:
             key = self._provider_key(snapshot)
             provider = configured.get(key)

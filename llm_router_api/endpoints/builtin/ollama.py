@@ -13,6 +13,8 @@ contains three public classes:
   conversion logic.
 """
 
+from requests import Response
+
 from typing import Any, Dict, List, Optional
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
@@ -41,9 +43,9 @@ class OllamaEmbeddingsHandler(PassthroughI):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="embed",
-        direct_return=False,
-    ):
+        ep_name: str = "embed",
+        direct_return: bool = False,
+    ) -> None:
         """
         Initialize the embed endpoint.
         """
@@ -60,7 +62,7 @@ class OllamaEmbeddingsHandler(PassthroughI):
         )
 
     @staticmethod
-    def _convert_response(response):
+    def _convert_response(response: Response) -> Dict[str, Any]:
         """
         Convert a raw ``requests.Response`` into the OpenAI‑compatible JSON format.
 
@@ -175,8 +177,8 @@ class OllamaTagsHandler(EndpointWithHttpRequestI):
         model_handler: Optional[ModelHandler] = None,
         prompt_handler: Optional[PromptHandler] = None,
         ep_name: str = "tags",
-        dont_add_api_prefix=False,
-    ):
+        dont_add_api_prefix: bool = False,
+    ) -> None:
         super().__init__(
             ep_name=ep_name,
             method="GET",
@@ -221,12 +223,12 @@ class OllamaChatHandler(PassthroughI):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="chat",
-        method="POST",
+        ep_name: str = "chat",
+        method: str = "POST",
         dont_add_api_prefix: bool = False,
         api_types: Optional[List[str]] = None,
         direct_return: bool = False,
-    ):
+    ) -> None:
         """
         Initialize the Ollama chat endpoint.
 

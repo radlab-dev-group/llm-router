@@ -78,7 +78,7 @@ class StrategyHelpers:
         return s.strip()
 
     @staticmethod
-    def host_from_provider(provider) -> Optional[str]:
+    def host_from_provider(provider: Dict[str, Any]) -> Optional[str]:
         """
         Extract the host identifier from a provider configuration.
 

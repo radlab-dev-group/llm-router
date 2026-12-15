@@ -5,7 +5,7 @@ AnyRequestAuditor for compliance/logging.
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from llm_router_api.core.auditor.auditor import AnyRequestAuditor
 
@@ -29,7 +29,7 @@ class AuthAuditorBridge:
         key_id: Optional[str] = None,
         endpoint: Optional[str] = None,
         model: Optional[str] = None,
-        extra: Optional[Dict] = None,
+        extra: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
         Record an auth event.

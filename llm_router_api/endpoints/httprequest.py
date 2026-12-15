@@ -27,7 +27,7 @@ class HttpRequestExecutor:
     instance used for all streaming interactions.
     """
 
-    def __init__(self, endpoint):
+    def __init__(self, endpoint: Any) -> None:
         """
         Initialise the executor with a reference to its endpoint.
         """
@@ -36,7 +36,7 @@ class HttpRequestExecutor:
         self._stream_handler = StreamHandler()
 
     @property
-    def stream_handler(self):
+    def stream_handler(self) -> StreamHandler:
         """
         Return the internal StreamHandler instance.
         """

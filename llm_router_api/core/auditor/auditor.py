@@ -16,6 +16,8 @@ Typical usage::
 
 import logging
 
+from typing import Any
+
 from llm_router_api.core.auditor.log_storage.gpg import GPGAuditorLogStorage
 
 DEFAULT_AUDITOR_STORAGE_CLASS = GPGAuditorLogStorage
@@ -51,7 +53,7 @@ class AnyRequestAuditor:
         self.logger = logger
         self._auditor_storage = DEFAULT_AUDITOR_STORAGE_CLASS()
 
-    def add_log(self, log):
+    def add_log(self, log: Any) -> None:
         """
         Record an audit log entry.
 

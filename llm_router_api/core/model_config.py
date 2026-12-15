@@ -95,7 +95,7 @@ class ApiModelConfig:
                 f"{format_problems(problems)}"
             )
 
-    def _try_to_load_config(self) -> Dict:
+    def _try_to_load_config(self) -> Dict[str, Any]:
         """
         Load and parse the models config JSON file.
 
@@ -129,14 +129,14 @@ class ApiModelConfig:
                 return {}
         return models_config[self.ACTIVE_MODELS_KEY]
 
-    def _active_models_configuration(self) -> Dict:
+    def _active_models_configuration(self) -> Dict[str, Any]:
         """
         Build a dictionary containing the configuration for each active model.
         Now each model maps to a **list** of provider configurations.
         Returns:
             Dict[str, List[Dict]]: Mapping of model name to a list of provider dicts.
         """
-        models_configuration: Dict[str, List[Dict]] = {}
+        models_configuration: Dict[str, List[Dict[str, Any]]] = {}
         models_json = self._try_to_load_config()
 
         for m_type, models_list in self.active_models.items():
@@ -154,7 +154,7 @@ class ApiModelConfig:
                 models_configuration[m_name] = model_config
         return models_configuration
 
-    def _safe_active_models_configuration(self):
+    def _safe_active_models_configuration(self) -> Dict[str, Dict[str, Any]]:
         """
         Build a safe copy of the active models configuration.
         Sensitive fields (``api_token``) are masked with an empty string,

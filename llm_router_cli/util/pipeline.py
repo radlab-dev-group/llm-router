@@ -38,7 +38,7 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from llm_router_lib.client import LLMRouterClient
 from tqdm import tqdm
@@ -82,7 +82,7 @@ class ConcurrentLLMPipeline:
         self._buffers_lock = threading.Lock()
 
         #: Run‑wide progress bar; created in :meth:`run`, ``None`` outside it.
-        self._progress: Optional[tqdm] = None
+        self._progress: Optional[tqdm[str]] = None
 
     # ------------------------------------------------------------------ #
     # Lifecycle
@@ -283,10 +283,13 @@ class ConcurrentLLMPipeline:
         task_queue = self._build_task_queue()
 
         if task_queue.qsize():
-            self._progress = tqdm(
-                total=task_queue.qsize(),
-                desc=self._progress_description(),
-                unit="task",
+            self._progress = cast(
+                "tqdm[str]",
+                tqdm(
+                    total=task_queue.qsize(),
+                    desc=self._progress_description(),
+                    unit="task",
+                ),
             )
         try:
             threads = [

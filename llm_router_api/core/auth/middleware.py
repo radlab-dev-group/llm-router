@@ -7,11 +7,16 @@ decides whether to allow it to proceed or short-circuit with an error.
 
 from __future__ import annotations
 
+import logging
 import time
 import threading
 
+import redis
+
 from flask import (
     Flask,
+    Request,
+    Response,
     request,
     jsonify,
     g,
@@ -20,6 +25,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from llm_router_api.base.constants import REST_API_LOG_LEVEL
 
+from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
 from llm_router_api.core.auth.policies.engine import PermissionEngine
 from llm_router_api.core.auth.policies.model import EndpointPermission
 from llm_router_api.core.auth.rate_limiter import RedisRateLimiter, RateLimitResult
@@ -67,22 +73,22 @@ class AuthMiddleware:
 
     def __init__(
         self,
-        key_store,
+        key_store: KeyStoreInterface,
         rate_limiter: RedisRateLimiter,
         perm_engine: PermissionEngine,
-        auth_config: dict,
+        auth_config: Dict[str, Any],
     ) -> None:
         self._store = key_store
         self._limiter = rate_limiter
         self._engine = perm_engine
         self._config = auth_config
-        self._logger = None  # lazily initialized
+        self._logger: Optional[logging.Logger] = None  # lazily initialized
         #: key_id → when the "still in grace" warning was last logged.
         self._rotation_warned: Dict[str, float] = {}
         self._rotation_lock = threading.Lock()
 
     @property
-    def logger(self):
+    def logger(self) -> logging.Logger:
         """
         Lazily initialize and return the logger.
         """
@@ -98,7 +104,7 @@ class AuthMiddleware:
         return self._logger
 
     # -- entry point -------------------------------------------------
-    def get_auth_result(self, request_obj) -> AuthResult:
+    def get_auth_result(self, request_obj: Request) -> AuthResult:
         """
         Run the full auth flow and return a result.
 
@@ -295,7 +301,7 @@ class AuthMiddleware:
 
         return False
 
-    def _extract_key(self, request_obj) -> Tuple[Optional[str], str]:
+    def _extract_key(self, request_obj: Request) -> Tuple[Optional[str], str]:
         """
         Extract the API key from headers or query string. Returns (key, key_id).
         """
@@ -324,7 +330,7 @@ class AuthMiddleware:
 
         return None, ""
 
-    def _get_model_name(self, request_obj) -> Optional[str]:
+    def _get_model_name(self, request_obj: Request) -> Optional[str]:
         """
         Extract the model name from the request payload.
         """
@@ -335,7 +341,7 @@ class AuthMiddleware:
                 return data.get("model") or data.get("engine")
         return None
 
-    def _get_client_ip(self, request_obj) -> str:
+    def _get_client_ip(self, request_obj: Request) -> str:
         """
         Determine the real client IP.
 
@@ -391,7 +397,7 @@ class AuthMiddleware:
                 continue
         return False
 
-    def _throttle_failed_auth(self, request_obj) -> Optional[AuthResult]:
+    def _throttle_failed_auth(self, request_obj: Request) -> Optional[AuthResult]:
         """
         Record a failed-authentication attempt against the client IP and return
         a 429 lockout result once the per-IP failure budget is exceeded.
@@ -424,7 +430,7 @@ class AuthMiddleware:
             )
         return None
 
-    def _note_rotation_grace(self, key_record: dict) -> None:
+    def _note_rotation_grace(self, key_record: Dict[str, Any]) -> None:
         """
         Mark a retired key that is still used inside its grace window.
 
@@ -627,7 +633,7 @@ class AuthMiddleware:
                 "Budget gauge publish failed for key=%s: %s", key_id, exc
             )
 
-    def _update_last_used(self, key_record: dict) -> None:
+    def _update_last_used(self, key_record: Dict[str, Any]) -> None:
         """
         Mark the key as used (async-friendly).
         """
@@ -669,9 +675,9 @@ class AuthMiddleware:
 
 def install_auth_middleware(
     flask_app: Flask,
-    store,
+    store: KeyStoreInterface,
     auth_config: Dict[str, Any],
-    redis_client=None,
+    redis_client: Optional[redis.Redis] = None,
 ) -> None:
     """
     Install the auth middleware on the Flask app.
@@ -704,7 +710,7 @@ def install_auth_middleware(
     auth = AuthMiddleware(store, rate_limiter, perm_engine, auth_config)
 
     @flask_app.before_request
-    def auth_hook():
+    def auth_hook() -> Optional[Response]:
         result = auth.get_auth_result(request)
 
         # Public endpoint — allow immediately
@@ -737,7 +743,7 @@ def install_auth_middleware(
         return None
 
     @flask_app.after_request
-    def add_auth_headers(response):
+    def add_auth_headers(response: Response) -> Response:
         """
         Add auth-related headers to every response.
         """

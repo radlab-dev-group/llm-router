@@ -10,7 +10,7 @@ from __future__ import annotations
 import abc
 import asyncio
 
-from typing import Any, List, Optional
+from typing import Any, Coroutine, Dict, List, Optional
 
 
 class KeyStoreInterface(metaclass=abc.ABCMeta):
@@ -22,7 +22,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
     """
 
     @staticmethod
-    def _run_async(coro) -> Any:
+    def _run_async(coro: Coroutine[Any, Any, Any]) -> Any:
         """
         Run an async coroutine from a synchronous context.
 
@@ -41,7 +41,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
         ).result()
 
     @abc.abstractmethod
-    async def get_key_by_hash(self, key_hash: str) -> Optional[Any]:
+    async def get_key_by_hash(self, key_hash: str) -> Optional[Dict[str, Any]]:
         """
         Look up a key record by its **bcrypt** hash.
 
@@ -57,7 +57,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    def get_key_by_hash_sync(self, key_hash: str) -> Optional[Any]:
+    def get_key_by_hash_sync(self, key_hash: str) -> Optional[Dict[str, Any]]:
         """
         Synchronous version of :meth:`get_key_by_hash`.
 
@@ -66,7 +66,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    async def get_key_by_id(self, key_id: str) -> Optional[Any]:
+    async def get_key_by_id(self, key_id: str) -> Optional[Dict[str, Any]]:
         """
         Look up a key record by its ``key_id``.
 
@@ -82,7 +82,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    async def create_key(self, record: dict) -> str:
+    async def create_key(self, record: Dict[str, Any]) -> str:
         """
         Store a new API key.
 
@@ -166,7 +166,7 @@ class KeyStoreInterface(metaclass=abc.ABCMeta):
         """
 
     @abc.abstractmethod
-    async def list_keys(self) -> List[Any]:
+    async def list_keys(self) -> List[Dict[str, Any]]:
         """
         List all key records (for CLI ``auth key list``).
 

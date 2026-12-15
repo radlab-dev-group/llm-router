@@ -16,7 +16,7 @@ import redis
 import logging
 import threading
 
-from typing import Callable, Optional, Tuple
+from typing import Any, Callable, Optional, Tuple
 
 from llm_router_api.core.monitor.keep_alive import KeepAlive
 from llm_router_api.base.constants import KEEPALIVE_MODEL_MONITOR_INTERVAL_SECONDS
@@ -197,7 +197,7 @@ class KeepAliveMonitor:
         self.redis_client.delete(self._next_wakeup_zset_key())
 
     @staticmethod
-    def _decode_redis(value):
+    def _decode_redis(value: Any) -> Optional[str]:
         """
         Decode a Redis value to a Python string (or ``None``).
         """

@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 VERBOSE_STARTUP_DELAY_SECONDS = 3
 
 
-def _warn_verbose_mode():
+def _warn_verbose_mode() -> None:
     """Log a loud WARNING when verbose mode is on, then pause the startup.
 
     ``LLM_ROUTER_VERBOSE`` makes endpoints log **raw, unmasked** request
@@ -70,7 +70,7 @@ def _warn_verbose_mode():
     time.sleep(VERBOSE_STARTUP_DELAY_SECONDS)
 
 
-def _setup_dual_logging():
+def _setup_dual_logging() -> None:
     """Configure root logger to write to both console and file.
 
     FileHandler jest tworzony **tylko** gdy ``LLM_ROUTER_LOG_TO_FILE`` ma

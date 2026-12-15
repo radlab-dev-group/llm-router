@@ -649,7 +649,7 @@ class _StartAppVerificator:
     """
 
     @staticmethod
-    def __verify_is_able_to_init():
+    def __verify_is_able_to_init() -> None:
         if not SERVICE_AS_PROXY:
             raise ValueError(
                 f"Currently llm-proxy-api only supports service-as-proxy mode!\n"
@@ -659,7 +659,7 @@ class _StartAppVerificator:
             )
 
     @staticmethod
-    def __verify_balancing_strategy():
+    def __verify_balancing_strategy() -> None:
         if SERVER_BALANCE_STRATEGY not in POSSIBLE_BALANCE_STRATEGIES:
             raise ValueError(
                 f"{SERVER_BALANCE_STRATEGY} is not a valid strategy for balancing.\n"
@@ -667,7 +667,7 @@ class _StartAppVerificator:
             )
 
     @staticmethod
-    def __verify_default_masking_strategy():
+    def __verify_default_masking_strategy() -> None:
         if FORCE_MASKING and not MASKING_STRATEGY_PIPELINE:
             raise ValueError(
                 "When FORCE_MASKING is set to `True`, you must specify the "
@@ -675,7 +675,7 @@ class _StartAppVerificator:
             )
 
     @staticmethod
-    def __verify_default_request_guardrails():
+    def __verify_default_request_guardrails() -> None:
         if GUARDRAIL_WITH_AUDIT_REQUEST:
             if not FORCE_GUARDRAIL_REQUEST:
                 raise ValueError(
@@ -690,7 +690,7 @@ class _StartAppVerificator:
             )
 
     @staticmethod
-    def __verify_default_response_guardrails():
+    def __verify_default_response_guardrails() -> None:
         if GUARDRAIL_WITH_AUDIT_RESPONSE:
             if not FORCE_GUARDRAIL_RESPONSE:
                 raise ValueError(
@@ -704,7 +704,7 @@ class _StartAppVerificator:
             )
 
     @staticmethod
-    def __verify_utils_plugins_langchain_rag():
+    def __verify_utils_plugins_langchain_rag() -> None:
         from llm_router_plugins.utils.rag.langchain_plugin import LangchainRAGPlugin
 
         if LangchainRAGPlugin.name in UTILS_PLUGINS_PIPELINE:
@@ -753,7 +753,7 @@ class _StartAppVerificator:
                     f" tokens) of overlapping stored chunks in the vector database"
                 )
 
-    def __verify_utils_plugins(self):
+    def __verify_utils_plugins(self) -> None:
         if not UTILS_PLUGINS_PIPELINE:
             return
 

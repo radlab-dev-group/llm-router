@@ -5,7 +5,7 @@ Data models for the auth layer.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -116,7 +116,7 @@ class EndpointPolicy:
     budget_monthly_cost_usd: Optional[float] = None
     budget_cost_used: float = 0.0
     is_active: bool = True
-    metadata: Dict = field(default_factory=dict)
+    metadata: Dict[str, Any] = field(default_factory=dict)
 
     def grants_type(self, required_type: str) -> bool:
         """
@@ -192,7 +192,7 @@ class ApiKeyRecord:
     key_hash: str
     key_prefix: str
     policy_name: str
-    policy_override: Optional[dict] = None
+    policy_override: Optional[Dict[str, Any]] = None
     created_at: float = field(default_factory=lambda: __import__("time").time())
     expires_at: Optional[float] = None
     last_used_at: Optional[float] = None

@@ -9,6 +9,7 @@ common functionality from the ``PassthroughI`` abstract base class.
 import abc
 import datetime
 
+from requests import Response
 from typing import Any, Dict, List, Optional
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
@@ -25,7 +26,7 @@ from llm_router_api.endpoints.passthrough import PassthroughI
 
 class OpenAIResponseHandler(PassthroughI, abc.ABC):
     @staticmethod
-    def _convert_response(response):
+    def _convert_response(response: Response) -> Dict[str, Any]:
         """
         Convert a raw ``requests.Response`` into the OpenAI‑compatible JSON format.
 
@@ -73,9 +74,9 @@ class OpenAIResponsesHandler(OpenAIResponseHandler):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="responses",
-        direct_return=False,
-    ):
+        ep_name: str = "responses",
+        direct_return: bool = False,
+    ) -> None:
         super().__init__(
             ep_name=ep_name,
             logger_level=logger_level,
@@ -106,9 +107,9 @@ class OpenAIResponsesV1Handler(OpenAIResponseHandler):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="v1/responses",
-        direct_return=False,
-    ):
+        ep_name: str = "v1/responses",
+        direct_return: bool = False,
+    ) -> None:
         super().__init__(
             ep_name=ep_name,
             logger_level=logger_level,
@@ -140,9 +141,9 @@ class OpenAICompletionHandler(OpenAIResponseHandler):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="chat/completions",
-        direct_return=False,
-    ):
+        ep_name: str = "chat/completions",
+        direct_return: bool = False,
+    ) -> None:
         """
         Initialize the completion endpoint.
 
@@ -180,9 +181,9 @@ class OpenAIEmbeddingsHandler(PassthroughI):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="embeddings",
-        direct_return=False,
-    ):
+        ep_name: str = "embeddings",
+        direct_return: bool = False,
+    ) -> None:
         """
         Initialize the embeddings endpoint.
 
@@ -204,7 +205,7 @@ class OpenAIEmbeddingsHandler(PassthroughI):
         self._prepare_response_function = self._convert_response
 
     @staticmethod
-    def _convert_response(response):
+    def _convert_response(response: Response) -> Dict[str, Any]:
         """
         Convert a raw ``requests.Response`` into the OpenAI‑compatible JSON format.
 
@@ -224,14 +225,18 @@ class OpenAIEmbeddingsHandler(PassthroughI):
             A dictionary ready to be returned to the client in OpenAI‑compatible
             shape.
         """
-        response = response.json()
-        if VertexAiConverters.is_gemini_embedding_response(response):
-            return VertexAiConverters.FromGemini.convert_embedding(response=response)
-        if BedrockConverters.is_bedrock_embedding_response(response):
-            return BedrockConverters.FromBedrock.convert_embedding(response=response)
-        if "embeddings" in response:
-            return OpenAIConverters.FromOllama.convert_embedding(response=response)
-        return response
+        resp_json = response.json()
+        if VertexAiConverters.is_gemini_embedding_response(resp_json):
+            return VertexAiConverters.FromGemini.convert_embedding(
+                response=resp_json
+            )
+        if BedrockConverters.is_bedrock_embedding_response(resp_json):
+            return BedrockConverters.FromBedrock.convert_embedding(
+                response=resp_json
+            )
+        if "embeddings" in resp_json:
+            return OpenAIConverters.FromOllama.convert_embedding(response=resp_json)
+        return resp_json
 
 
 class OpenAIEmbeddingsV1Handler(PassthroughI):
@@ -249,9 +254,9 @@ class OpenAIEmbeddingsV1Handler(PassthroughI):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="v1/embeddings",
-        direct_return=False,
-    ):
+        ep_name: str = "v1/embeddings",
+        direct_return: bool = False,
+    ) -> None:
         """
         Initialize the embeddings endpoint.
 
@@ -273,19 +278,23 @@ class OpenAIEmbeddingsV1Handler(PassthroughI):
         self._prepare_response_function = self._convert_response
 
     @staticmethod
-    def _convert_response(response):
+    def _convert_response(response: Response) -> Dict[str, Any]:
         """
         Normalise the downstream embeddings response (Ollama or Vertex AI)
         into the OpenAI embeddings list format.
         """
-        response = response.json()
-        if VertexAiConverters.is_gemini_embedding_response(response):
-            return VertexAiConverters.FromGemini.convert_embedding(response=response)
-        if BedrockConverters.is_bedrock_embedding_response(response):
-            return BedrockConverters.FromBedrock.convert_embedding(response=response)
-        if "embeddings" in response:
-            return OpenAIConverters.FromOllama.convert_embedding(response=response)
-        return response
+        resp_json = response.json()
+        if VertexAiConverters.is_gemini_embedding_response(resp_json):
+            return VertexAiConverters.FromGemini.convert_embedding(
+                response=resp_json
+            )
+        if BedrockConverters.is_bedrock_embedding_response(resp_json):
+            return BedrockConverters.FromBedrock.convert_embedding(
+                response=resp_json
+            )
+        if "embeddings" in resp_json:
+            return OpenAIConverters.FromOllama.convert_embedding(response=resp_json)
+        return resp_json
 
 
 class OpenAICompletionHandlerWOApi(OpenAIResponseHandler):
@@ -304,9 +313,9 @@ class OpenAICompletionHandlerWOApi(OpenAIResponseHandler):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="chat/completions",
-        direct_return=False,
-    ):
+        ep_name: str = "chat/completions",
+        direct_return: bool = False,
+    ) -> None:
         """
         Initialize the completion endpoint.
 
@@ -359,10 +368,10 @@ class OpenAiV1ChatCompletion(OpenAIResponseHandler):
         logger_level: Optional[str] = REST_API_LOG_LEVEL,
         prompt_handler: Optional[PromptHandler] = None,
         model_handler: Optional[ModelHandler] = None,
-        ep_name="/v1/chat/completions",
-        method="POST",
+        ep_name: str = "/v1/chat/completions",
+        method: str = "POST",
         dont_add_api_prefix: bool = True,
-    ):
+    ) -> None:
         """
         Initialize the OpenAI chat endpoint.
 
@@ -420,10 +429,10 @@ class OpenAIModelsHandler(PassthroughI):
         model_handler: Optional[ModelHandler] = None,
         prompt_handler: Optional[PromptHandler] = None,
         ep_name: str = "models",
-        dont_add_api_prefix=True,
+        dont_add_api_prefix: bool = True,
         api_types: Optional[List[str]] = None,
         timestamp_as_int: bool = False,
-    ):
+    ) -> None:
         """
         Initialize the models‑listing endpoint.
 
@@ -476,7 +485,7 @@ class OpenAIModelsHandler(PassthroughI):
         # self.direct_return = True
         return {"object": "list", "data": self.__proper_models_list_format()}
 
-    def __proper_models_list_format(self):
+    def __proper_models_list_format(self) -> List[Dict[str, Any]]:
         """
         Transform the internal model registry into the OpenAI ``/models`` schema.
 
@@ -531,9 +540,9 @@ class OpenAIModelsV1Handler(OpenAIModelsHandler):
         model_handler: Optional[ModelHandler] = None,
         prompt_handler: Optional[PromptHandler] = None,
         ep_name: str = "v1/models",
-        dont_add_api_prefix=True,
+        dont_add_api_prefix: bool = True,
         api_types: Optional[List[str]] = None,
-    ):
+    ) -> None:
         """
         Initialise the models‑listing endpoint.
 

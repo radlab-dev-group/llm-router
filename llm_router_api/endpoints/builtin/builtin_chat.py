@@ -6,7 +6,9 @@ client payloads into the format expected by the downstream model service and
 post‑process the model’s response into a friendly JSON structure.
 """
 
-from typing import Any, Dict, List, Optional
+from requests import Response
+
+from typing import Any, Callable, Dict, List, Optional
 
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
 
@@ -80,7 +82,7 @@ class ConversationWithModel(EndpointWithHttpRequestI):
         self._prepare_response_function = self.__prepare_response_function
 
     @property
-    def prepare_response_function(self):
+    def prepare_response_function(self) -> Callable[..., Dict[str, Any]]:
         """
         Return the response preparation function.
         """
@@ -152,7 +154,7 @@ class ConversationWithModel(EndpointWithHttpRequestI):
                 history.append({"role": "assistant", "content": m["assistant"]})
         return history
 
-    def __prepare_response_function(self, response):
+    def __prepare_response_function(self, response: Response) -> Dict[str, Any]:
         """
         Extract the assistant’s answer and compute the request duration.
 

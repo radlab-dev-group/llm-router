@@ -133,7 +133,7 @@ class WeightedStrategy(ChooseProviderStrategyI):
 
     def _normalized_weights(
         self,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
     ) -> List[float]:
         """
@@ -148,7 +148,7 @@ class WeightedStrategy(ChooseProviderStrategyI):
 
         Parameters
         ----------
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             A list of provider configuration dictionaries.
         options : Optional[Dict[str, Any]], default None
             Request options.  Unused here — it is part of the signature so a
@@ -176,9 +176,9 @@ class WeightedStrategy(ChooseProviderStrategyI):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Select a provider for *model_name* based on static weights.
 
@@ -199,7 +199,7 @@ class WeightedStrategy(ChooseProviderStrategyI):
         ----------
         model_name : str
             Identifier of the model for which a provider is being selected.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             List of provider configuration dictionaries.  Each dictionary
             must contain at least the information required by
             :meth:`_provider_key`.
@@ -265,7 +265,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
     def __init__(
         self,
         models_config_path: str,
-        initial_providers: Optional[List[Dict]] = None,
+        initial_providers: Optional[List[Dict[str, Any]]] = None,
         history_size: int = 10_000,
         logger: Optional[logging.Logger] = None,
         redis_client: Optional[Any] = None,
@@ -277,7 +277,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
 
         Parameters
         ----------
-        initial_providers : Optional[List[Dict]], optional
+        initial_providers : Optional[List[Dict[str, Any]]], optional
             An optional list of provider configurations that should be
             pre‑loaded with their static weights.  For each provider the
             internal dynamic‑weight mapping is populated using the
@@ -311,7 +311,9 @@ class DynamicWeightedStrategy(WeightedStrategy):
         # Mapping: provider key -> timestamp of the most recent selection.
         self._last_chosen_time: Dict[str, float] = {}
 
-    def __init_when_needed(self, initial_providers: Optional[List[Dict]]) -> None:
+    def __init_when_needed(
+        self, initial_providers: Optional[List[Dict[str, Any]]]
+    ) -> None:
         """
         Populate the internal dynamic‑weight table from ``initial_providers``.
 
@@ -320,7 +322,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
 
         Parameters
         ----------
-        initial_providers : Optional[List[Dict]]
+        initial_providers : Optional[List[Dict[str, Any]]]
             Provider configurations whose static ``weight`` values should be
             copied into the dynamic‑weight mapping.
         """
@@ -330,7 +332,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
                 w = cfg.get("weight", 1.0)
                 self._dynamic_weights[key] = self._clamp_weight(w)
 
-    def set_weight(self, provider_cfg: Dict, weight: float) -> None:
+    def set_weight(self, provider_cfg: Dict[str, Any], weight: float) -> None:
         """
         Set the dynamic weight for a provider identified by its configuration.
 
@@ -361,7 +363,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
 
     def _normalized_weights(
         self,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
     ) -> List[float]:
         """
@@ -376,7 +378,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
 
         Parameters
         ----------
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             List of provider configuration dictionaries.
         options : Optional[Dict[str, Any]], default None
             Request options; unused here — the dynamic weights are set at
@@ -408,9 +410,9 @@ class DynamicWeightedStrategy(WeightedStrategy):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Dict:
+    ) -> Dict[str, Any]:
         """
         Choose a provider using the deterministic weighted algorithm and
         record the latency since the last selection of the same provider.
@@ -424,7 +426,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
         ----------
         model_name : str
             Identifier of the model for which a provider is being selected.
-        providers : List[Dict]
+        providers : List[Dict[str, Any]]
             List of provider configuration dictionaries.
         options: Dict[str, Any], default: None
             Additional options passed to the chosen provider.
@@ -442,7 +444,7 @@ class DynamicWeightedStrategy(WeightedStrategy):
 
         return chosen_cfg
 
-    def __latency_recording(self, chosen_cfg: Dict) -> None:
+    def __latency_recording(self, chosen_cfg: Dict[str, Any]) -> None:
         """
         Record the time interval (latency) between consecutive selections of
         the same provider.

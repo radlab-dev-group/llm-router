@@ -187,7 +187,7 @@ class SecureEndpointI(abc.ABC):
     # Public read‑only properties
     # ------------------------------------------------------------------
     @property
-    def name(self):
+    def name(self) -> str:
         """
         Return the raw endpoint name as supplied to the constructor.
 
@@ -196,14 +196,14 @@ class SecureEndpointI(abc.ABC):
         return self._ep_name
 
     @property
-    def method(self):
+    def method(self) -> str:
         """
         Return the HTTP verb this endpoint expects (``"GET"`` or ``"POST"``).
         """
         return self._ep_method
 
     # ------------------------------------------------------------------
-    def _prepare_masker_pipeline(self, plugins: List[str]):
+    def _prepare_masker_pipeline(self, plugins: List[str]) -> None:
         """
         Initialize the :class:`MaskerPipeline` used for payload anonymization.
 
@@ -236,7 +236,7 @@ class SecureEndpointI(abc.ABC):
 
     def _prepare_guardrails_pipeline(
         self, plugins: List[str], for_response_mode: bool
-    ):
+    ) -> None:
         """
         Initialize a :class:`GuardrailPipeline` for request or response validation.
 
@@ -281,8 +281,8 @@ class SecureEndpointI(abc.ABC):
         )
 
     def _begin_audit_log_if_needed(
-        self, payload, prepare_audit_log: bool, audit_type: str
-    ):
+        self, payload: Any, prepare_audit_log: bool, audit_type: str
+    ) -> Optional[Dict[str, Any]]:
         """
         Create an audit log entry for the start of a guarded or masked operation.
 
@@ -322,12 +322,12 @@ class SecureEndpointI(abc.ABC):
 
     @staticmethod
     def _end_audit_log_if_needed(
-        payload,
-        mappings,
-        audit_log,
+        payload: Any,
+        mappings: Dict[str, Any],
+        audit_log: Optional[Dict[str, Any]],
         auditor: Optional[AnyRequestAuditor],
         force_end: bool,
-    ):
+    ) -> None:
         """
         Finalize an audit log entry and persist it via the provided auditor.
 
@@ -368,7 +368,7 @@ class SecureEndpointI(abc.ABC):
             }
             auditor.add_log(audit_log)
 
-    def _is_request_guardrail_safe(self, payload: Dict):
+    def _is_request_guardrail_safe(self, payload: Dict[str, Any]) -> bool:
         """
         Evaluate the request payload against configured guardrail plugins.
 
@@ -418,7 +418,7 @@ class SecureEndpointI(abc.ABC):
 
     def _do_masking_if_needed(
         self, payload: Optional[Dict[str, Any]]
-    ) -> Tuple[Optional[Dict[str, Any]], Dict]:
+    ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
         """
         Apply masking to the payload when required by configuration or request.
 
@@ -478,9 +478,9 @@ class SecureEndpointI(abc.ABC):
 
     def _mask_whole_payload(
         self,
-        payload: Union[Dict, str, List, Any],
+        payload: Any,
         algorithms: Optional[List[str]] = None,
-    ) -> Tuple[Dict[str, Any], Dict]:
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """
         Apply the :class:`MaskerPipeline` to the supplied payload.
 
@@ -538,12 +538,12 @@ class EndpointI(SecureEndpointI, abc.ABC):
     Supported HTTP methods for any endpoint.
     """
 
-    REQUIRED_ARGS = []
+    REQUIRED_ARGS: List[str] = []
     """
     Names of parameters that **must** be supplied by the client.
     """
 
-    OPTIONAL_ARGS = []
+    OPTIONAL_ARGS: List[str] = []
     """
     Names of parameters that are accepted but not required.
     """
@@ -644,7 +644,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
         self._check_method_is_allowed(method=method)
 
         # Hook function to prepare response
-        self._prepare_response_function: Optional[Callable] = None
+        self._prepare_response_function: Optional[Callable[..., Any]] = None
 
         # NOTE: no request start timestamp is kept on ``self`` — this object is
         # a singleton shared by every concurrent request, so such an attribute
@@ -655,7 +655,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
     # Public read‑only properties
     # ------------------------------------------------------------------
     @property
-    def add_api_prefix(self):
+    def add_api_prefix(self) -> bool:
         """
         Indicate whether the global API prefix (``DEFAULT_API_PREFIX``) should
         be prepended to the endpoint's URL when it is registered.
@@ -665,7 +665,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
         return not self._dont_add_api_prefix
 
     @property
-    def prepare_response_function(self):
+    def prepare_response_function(self) -> Optional[Callable[..., Any]]:
         """
         Getter method for retrieving the function responsible for preparing responses.
 
@@ -681,7 +681,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
         return self._prepare_response_function
 
     @property
-    def model_handler(self):
+    def model_handler(self) -> Optional[ModelHandler]:
         """
         Return the :class:`ModelHandler` instance associated with this endpoint.
 
@@ -960,7 +960,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
     # ------------------------------------------------------------------
     # Pipelines creation and handling
     # ------------------------------------------------------------------
-    def _prepare_utils_pipeline(self, plugins: List[str]):
+    def _prepare_utils_pipeline(self, plugins: List[str]) -> None:
         """
         Prepare the util pipeline if it has not been initialized.
 
@@ -985,7 +985,9 @@ class EndpointI(SecureEndpointI, abc.ABC):
 
         self.logger.debug(f"llm-router utils pipeline: {plugins}")
 
-    def _run_utils_plugins(self, payload: Optional[Dict]):
+    def _run_utils_plugins(
+        self, payload: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Run the optional *utils* pipeline on the request payload.
 
@@ -1037,7 +1039,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
     # Parameter validation and helper methods
     # ------------------------------------------------------------------
     @staticmethod
-    def _get_choices_from_response(response):
+    def _get_choices_from_response(response: Any) -> Tuple[Any, List[Any], str]:
         j_response = response.json()
         choices = j_response.get("choices", [])
         if not choices:
@@ -1269,7 +1271,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
     # ------------------------------------------------------------------
     # Router metrics helpers (no-op safe — silently skipped when disabled)
     # ------------------------------------------------------------------
-    def _get_router_metrics(self):
+    def _get_router_metrics(self) -> Optional[Any]:
         """
         Return the ``RouterMetrics`` instance from Flask extensions.
 
@@ -1326,7 +1328,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         return elapsed
 
     @property
-    def timeout(self):
+    def timeout(self) -> float:
         """
         Return the request timeout (in seconds) configured for outbound
         HTTP calls made by this endpoint.
@@ -1358,7 +1360,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         self,
         params: Optional[Dict[str, Any]],
         reconnect_number: Optional[int] = 0,
-        options: Optional[Dict] = None,
+        options: Optional[Dict[str, Any]] = None,
     ) -> Optional[Union[Dict[str, Any], Iterable[Union[str, bytes]]]]:
         """
         Execute the endpoint logic for a request.
@@ -1599,7 +1601,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
     # ------------------------------------------------------------------
     # run_ep sequence helpers (extracted for readability — no behavior change)
     # ------------------------------------------------------------------
-    def _prepare_incoming_payload(self, params: Optional[Dict[str, Any]]):
+    def _prepare_incoming_payload(
+        self, params: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Run the endpoint's own ``prepare_payload`` and then the utils plugins.
         """
@@ -1607,7 +1611,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         params = self._run_utils_plugins(payload=params)
         return self._capture_mcp_tool_mapping(params)
 
-    def _capture_mcp_tool_mapping(self, params: Optional[Dict[str, Any]]):
+    def _capture_mcp_tool_mapping(
+        self, params: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
         """
         Lift the MCP tool mapping out of the payload into the request scope.
 
@@ -1702,10 +1708,10 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
 
     def _guardrail_blocked_response(
         self,
-        payload: Dict,
-        options: Optional[Dict],
+        payload: Dict[str, Any],
+        options: Optional[Dict[str, Any]],
         use_streaming: bool,
-    ):
+    ) -> Any:
         """
         Build the response returned when the request is blocked by guardrails.
         """
@@ -1730,7 +1736,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
             body={"reason": "guardrail", "error": "Not safe content!"}
         )
 
-    def _secure_payload(self, params: Dict) -> Dict:
+    def _secure_payload(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """
         Mask the whole payload (if needed) and strip internal‑only parameters.
         """
@@ -1746,7 +1752,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         return params
 
     @staticmethod
-    def _extract_prompt_overrides(params: Optional[Dict]):
+    def _extract_prompt_overrides(
+        params: Optional[Dict[str, Any]]
+    ) -> Tuple[Any, Any, Any]:
         """
         Pop the internal prompt‑override keys (``map_prompt``,
         ``prompt_str_force``, ``prompt_str_postfix``) from *params* and return
@@ -1761,7 +1769,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
             prompt_str_postfix = params.pop("prompt_str_postfix", "")
         return map_prompt, prompt_str_force, prompt_str_postfix
 
-    def _resolve_provider(self, params: Dict, options: Optional[Dict]):
+    def _resolve_provider(
+        self, params: Dict[str, Any], options: Optional[Dict[str, Any]]
+    ) -> ApiModel:
         """
         Resolve the model provider for *params* and record the
         ``provider_resolved`` pipeline stage in Prometheus.
@@ -1784,7 +1794,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
                 pass  # metrics must never break the request
         return api_model_provider
 
-    def _record_response_format(self, fmt: str, api_model_provider) -> None:
+    def _record_response_format(
+        self, fmt: str, api_model_provider: Optional[ApiModel]
+    ) -> None:
         """
         Record the response format (``"streamed"``/``"non_streamed"``) in
         Prometheus.  Silently skipped when metrics are unavailable.
@@ -1803,13 +1815,13 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
 
     def _dispatch_streaming(
         self,
-        api_model_provider,
+        api_model_provider: ApiModel,
         ep_url: str,
-        params: Dict,
-        options: Optional[Dict],
-        orig_params: Optional[Dict] = None,
+        params: Dict[str, Any],
+        options: Optional[Dict[str, Any]],
+        orig_params: Optional[Dict[str, Any]] = None,
         reconnect_number: int = 0,
-    ):
+    ) -> Any:
         """
         Dispatch a streaming response (format metrics + executor).
 
@@ -1840,14 +1852,14 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
 
     def _dispatch_non_streaming(
         self,
-        api_model_provider,
+        api_model_provider: ApiModel,
         ep_url: str,
         prompt_str: str,
-        orig_params: Dict,
-        params: Dict,
-        options: Dict,
+        orig_params: Dict[str, Any],
+        params: Dict[str, Any],
+        options: Dict[str, Any],
         reconnect_number: int,
-    ):
+    ) -> Any:
         """
         Dispatch a non‑streaming request, possibly with retries.
         """
@@ -1867,8 +1879,10 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         )
 
     def return_http_response(
-        self, response, api_model_provider: Optional[ApiModel] = None
-    ):
+        self,
+        response: Any,
+        api_model_provider: Optional[ApiModel] = None,
+    ) -> Any:
         """
         Normalize an HTTP response object into a Python dictionary.
 
@@ -1931,7 +1945,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
     # ==============================================================================
     # Private helpers
     @staticmethod
-    def _clear_payload(payload: Optional[Dict[str, Any]]):
+    def _clear_payload(payload: Optional[Dict[str, Any]]) -> Any:
         """
         Remove internal‑only keys from the payload before it is sent to the
         downstream model.
@@ -1981,7 +1995,9 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         return message_normalizer.messages_need_fix(messages)
 
     @classmethod
-    def _build_alternating_messages(cls, messages: List[Any]) -> List[Dict]:
+    def _build_alternating_messages(
+        cls, messages: List[Any]
+    ) -> List[Dict[str, Any]]:
         """
         Rebuild *messages* into a correctly ordered alternating list.
         """
@@ -1996,14 +2012,14 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
 
     def _return_response_or_rerun(
         self,
-        api_model_provider,
+        api_model_provider: ApiModel,
         ep_url: str,
         prompt_str: str,
-        orig_params: Dict,
-        params: Dict,
-        options: Dict,
+        orig_params: Dict[str, Any],
+        params: Dict[str, Any],
+        options: Dict[str, Any],
         reconnect_number: int,
-    ):
+    ) -> Any:
         """
         Send the prepared request to the external service and optionally retry
         on transient failures.

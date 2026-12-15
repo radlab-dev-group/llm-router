@@ -30,6 +30,8 @@ from __future__ import annotations
 
 import os
 
+from typing import Any
+
 from llm_router_api.core.metrics_handler import MetricsHandler
 
 # ------------------------------------------------------------------
@@ -66,7 +68,7 @@ class RouterMetrics:
     so callers can invoke them unconditionally without guarding every call.
     """
 
-    def __init__(self, registry=None) -> None:
+    def __init__(self, registry: Any = None) -> None:
         if not IS_PROMETHEUS_AVAILABLE:
             self._registry = None
             return
