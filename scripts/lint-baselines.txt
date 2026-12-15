@@ -21,6 +21,16 @@
 # down for both, so pylint 3.3 and 4.2 now report the same ledger — nothing —
 # and the ratchet holds at zero for all three packages.
 #
+# The BANDIT entries were banked at 10 (api) and 17 (cli) until the tail was
+# read finding by finding and answered with an earned nosec: vLLM wire-format
+# keys shaped like tokens, credential slots whose "" means "not supplied",
+# 0.0.0.0 hosts that are reachable on purpose, jitter and sampling randomness
+# that was never asked to be secure, and a server launcher that shells out by
+# trade.  One honest wrinkle along the way: bandit 1.9.4 resolves a dict-entry
+# nosec against the first nosec comment in the whole literal, so DEFAULT_ENV's
+# host line carries B105 as well - with a comment saying so.  The ratchet now
+# holds zero for all three packages; any new bandit finding fails the build.
+#
 # MYPY_llm_router_api is banked down from 580 by the round that closed the cost
 # layer, then to 531 by the round that brought the lint toolchain onto the
 # Python 3.14 release interpreter, then to 178 by the annotation round that
@@ -36,8 +46,8 @@
 # behind `TYPE_CHECKING`, so the package reports the same number whether the
 # extras are installed (a checkout with `requirements-aws.txt` /
 # `requirements-google.txt`) or not (the CI lint job).
-BANDIT_llm_router_api=10
-BANDIT_llm_router_cli=17
+BANDIT_llm_router_api=0
+BANDIT_llm_router_cli=0
 BANDIT_llm_router_lib=0
 MYPY_llm_router_api=0
 MYPY_llm_router_cli=0
