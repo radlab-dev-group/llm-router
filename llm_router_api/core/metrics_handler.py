@@ -39,7 +39,7 @@ class MetricsHandler:
             return
 
         self._lock = threading.Lock()  # protects metric updates
-        self._metrics = None  # will be fetched lazily from Flask
+        self._metrics: Any = None  # will be fetched lazily from Flask
         self._initialized = True  # flag that we have finished init
 
     # ----------------------------------------------------------------------

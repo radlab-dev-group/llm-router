@@ -282,7 +282,7 @@ def install_request_context(
         if log_format:
             _formatter_with_request_id(handler)
 
-    @flask_app.before_request
+    @flask_app.before_request  # type: ignore[untyped-decorator]
     def _start_request_id() -> None:  # pragma: no cover - exercised through the app
         ident = request_context.start_request_id(
             request_id_from_headers(request.headers)
@@ -292,7 +292,7 @@ def install_request_context(
         if trace is not None:
             g.traceparent = trace
 
-    @flask_app.after_request
+    @flask_app.after_request  # type: ignore[untyped-decorator]
     def _echo_request_id(
         response: Any,
     ) -> Any:  # pragma: no cover - exercised through the app

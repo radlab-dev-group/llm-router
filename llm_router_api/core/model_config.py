@@ -106,7 +106,8 @@ class ApiModelConfig:
         """
         try:
             with open(self.models_config_path, "rt", encoding="utf-8") as f:
-                return json.load(f)
+                config: Dict[str, Any] = json.load(f)
+                return config
         except json.JSONDecodeError as exc:
             raise RuntimeError("Invalid JSON format in models config file") from exc
 
@@ -127,7 +128,8 @@ class ApiModelConfig:
                     break
             if not exists_model:
                 return {}
-        return models_config[self.ACTIVE_MODELS_KEY]
+        active_models: Dict[str, str] = models_config[self.ACTIVE_MODELS_KEY]
+        return active_models
 
     def _active_models_configuration(self) -> Dict[str, Any]:
         """
