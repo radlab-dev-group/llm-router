@@ -31,7 +31,7 @@ import datetime
 
 from copy import deepcopy
 from flask import current_app
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union, cast
 
 from rdl_ml_utils.utils.logger import prepare_logger
 from rdl_ml_utils.handlers.prompt_handler import PromptHandler
@@ -90,6 +90,13 @@ if USE_PROMETHEUS:
         )
     except ImportError:
         _RouterMetrics = None  # type: ignore
+
+
+#: What ``run_ep`` may hand back to Flask: a JSON payload, a streaming
+#: iterator, an error ``(body, status_code)`` tuple or ``None``.  The
+#: dispatch helpers return ``Any`` — the casts in ``run_ep`` assert the
+#: declared shape, once per exit path.
+RunEpResult = Optional[Union[Dict[str, Any], Iterable[Union[str, bytes]]]]
 
 
 class SecureEndpointI(abc.ABC):
@@ -418,7 +425,7 @@ class SecureEndpointI(abc.ABC):
 
     def _do_masking_if_needed(
         self, payload: Optional[Dict[str, Any]]
-    ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """
         Apply masking to the payload when required by configuration or request.
 
@@ -439,6 +446,8 @@ class SecureEndpointI(abc.ABC):
             The (potentially) masked payload.  If masking is not required,
             the original payload is returned unchanged.
         """
+        if payload is None:
+            return {}, {}
         if (
             self.EP_DONT_NEED_GUARDRAIL_AND_MASKING
             or not payload
@@ -497,6 +506,7 @@ class SecureEndpointI(abc.ABC):
             The masked representation of *payload*.
         """
         self._prepare_masker_pipeline(plugins=algorithms or [])
+        assert self._masker_pipeline is not None
         _p, _m = self._masker_pipeline.apply(payload=payload)
         return _p, _m
 
@@ -804,7 +814,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
         return {"status": True, "body": body}
 
     def return_response_not_ok(
-        self, body: Optional[Any], status_code: Optional[int] = None
+        self, body: Any, status_code: Optional[int] = None
     ) -> Any:
         """
         Build an error response payload with an appropriate HTTP status code.
@@ -1114,7 +1124,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
             raise ValueError(
                 f"Model name [{', '.join(MODEL_NAME_PARAMS)}] is required!"
             )
-        return model_name
+        return str(model_name)
 
     def _resolve_prompt_name(
         self,
@@ -1146,7 +1156,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
         return prompt_name, prompt_str
 
     @staticmethod
-    def __get_language(params: Dict[str, Any]) -> Optional[str]:
+    def __get_language(params: Dict[str, Any]) -> str:
         """
         Extract the language code from a request payload.
 
@@ -1163,7 +1173,7 @@ class EndpointI(SecureEndpointI, abc.ABC):
         str
             Language identifier (e.g. ``"en"`` or ``"pl"``).
         """
-        return params.get(LANGUAGE_PARAM, DEFAULT_EP_LANGUAGE)
+        return str(params.get(LANGUAGE_PARAM) or DEFAULT_EP_LANGUAGE)
 
 
 # ----------------------------------------------------------------------
@@ -1430,11 +1440,16 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
         try:
             # 1. Prepare the payload (endpoint logic, then utils plugins)
             params = self._prepare_incoming_payload(params)
+            if params is None:
+                params = {}
 
             # 2. Secure section: guardrails, masking, cleanup
             if not self._is_request_guardrail_safe(payload=params):
-                return self._guardrail_blocked_response(
-                    payload=params, options=options, use_streaming=use_streaming
+                return cast(
+                    RunEpResult,
+                    self._guardrail_blocked_response(
+                        payload=params, options=options, use_streaming=use_streaming
+                    ),
                 )
             params = self._secure_payload(params)
 
@@ -1511,14 +1526,17 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
                 # a lock a concurrent request took in the meantime.
                 clear_chosen_provider_finally = False
                 provider_dispatched = True
-                return self._return_response_or_rerun(
-                    api_model_provider=api_model_provider,
-                    ep_url=ep_url,
-                    prompt_str=prompt_str or "",
-                    orig_params=orig_params,
-                    params=params or {},
-                    options=options or {},
-                    reconnect_number=reconnect_number or 0,
+                return cast(
+                    RunEpResult,
+                    self._return_response_or_rerun(
+                        api_model_provider=api_model_provider,
+                        ep_url=ep_url,
+                        prompt_str=prompt_str or "",
+                        orig_params=orig_params,
+                        params=params or {},
+                        options=options or {},
+                        reconnect_number=reconnect_number or 0,
+                    ),
                 )
 
             if prompt_name is not None:
@@ -1541,27 +1559,33 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
                     )
                 clear_chosen_provider_finally = False
                 provider_dispatched = True
-                return self._dispatch_streaming(
-                    api_model_provider=api_model_provider,
-                    ep_url=ep_url,
-                    params=params or {},
-                    options=options,
-                    orig_params=orig_params,
-                    reconnect_number=reconnect_number or 0,
+                return cast(
+                    RunEpResult,
+                    self._dispatch_streaming(
+                        api_model_provider=api_model_provider,
+                        ep_url=ep_url,
+                        params=params or {},
+                        options=options,
+                        orig_params=orig_params,
+                        reconnect_number=reconnect_number or 0,
+                    ),
                 )
 
             # Ownership of the provider release moves to the dispatcher, which
             # releases before deciding on a failover (see the note above).
             clear_chosen_provider_finally = False
             provider_dispatched = True
-            return self._dispatch_non_streaming(
-                api_model_provider=api_model_provider,
-                ep_url=ep_url,
-                prompt_str=prompt_str or "",
-                orig_params=orig_params,
-                params=params or {},
-                options=options or {},
-                reconnect_number=reconnect_number or 0,
+            return cast(
+                RunEpResult,
+                self._dispatch_non_streaming(
+                    api_model_provider=api_model_provider,
+                    ep_url=ep_url,
+                    prompt_str=prompt_str or "",
+                    orig_params=orig_params,
+                    params=params or {},
+                    options=options or {},
+                    reconnect_number=reconnect_number or 0,
+                ),
             )
         except ValueError:
             # Input‑validation failure (e.g. missing required argument):
@@ -1585,11 +1609,13 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
             # the retryable nature of the condition.
             self.logger.error("Provider selection timed out: %s", te)
             clear_chosen_provider_finally = not provider_dispatched
-            return self.return_response_not_ok(te, status_code=504)
+            return cast(
+                RunEpResult, self.return_response_not_ok(te, status_code=504)
+            )
         except Exception as e:
             self.logger.exception(e)
             clear_chosen_provider_finally = not provider_dispatched
-            return self.return_response_not_ok(e)
+            return cast(RunEpResult, self.return_response_not_ok(e))
         finally:
             if clear_chosen_provider_finally and api_model_provider is not None:
                 self.unset_model(
@@ -1753,7 +1779,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
 
     @staticmethod
     def _extract_prompt_overrides(
-        params: Optional[Dict[str, Any]]
+        params: Optional[Dict[str, Any]],
     ) -> Tuple[Any, Any, Any]:
         """
         Pop the internal prompt‑override keys (``map_prompt``,
