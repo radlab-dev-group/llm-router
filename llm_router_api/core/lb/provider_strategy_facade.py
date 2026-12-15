@@ -18,15 +18,20 @@ If an invalid ``strategy_name`` is supplied, a :class:`RuntimeError` is
 raised during initialisation.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from rdl_ml_utils.utils.logger import prepare_logger
+
+if TYPE_CHECKING:
+    # RouterMetrics pulls prometheus_client in, and the ValueClass that
+    # library binds at first import must not be decided by this module's
+    # import order — hence the type-only import.
+    from llm_router_api.core.router_metrics import RouterMetrics
 
 from llm_router_api.base.constants import REST_API_LOG_LEVEL
 from llm_router_api.base.constants_base import BalanceStrategies
 
 from llm_router_api.core.lb.strategy_interface import ChooseProviderStrategyI
-from llm_router_api.core.router_metrics import RouterMetrics
 from llm_router_api.core.lb.strategies.first_available import FirstAvailableStrategy
 from llm_router_api.core.lb.strategies.first_available_optim import (
     FirstAvailableOptimStrategy,
@@ -317,7 +322,7 @@ class ProviderStrategyFacade:
             # intentional: an unavailable answer must degrade to "unknown".
             return None
 
-    def set_router_metrics(self, router_metrics: RouterMetrics) -> None:
+    def set_router_metrics(self, router_metrics: "RouterMetrics") -> None:
         """
         Inject the RouterMetrics instance (called from engine.py after init).
         This avoids circular import issues at module load time.
