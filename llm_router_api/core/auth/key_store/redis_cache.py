@@ -12,9 +12,11 @@ import redis
 import secrets
 import asyncio
 
-from typing import Any, Coroutine, Dict, List, Optional
+from typing import Any, Coroutine, Dict, List, Optional, TypeVar
 
 from llm_router_api.core.auth.key_store.interface import KeyStoreInterface
+
+_R = TypeVar("_R")
 
 
 class RedisKeyStoreCache(KeyStoreInterface):
@@ -75,7 +77,7 @@ class RedisKeyStoreCache(KeyStoreInterface):
 
     # -- sync helpers ----------------------------------------------
     @staticmethod
-    def _run_async(coro: Coroutine[Any, Any, Any]) -> Any:
+    def _run_async(coro: Coroutine[Any, Any, _R]) -> _R:
         """
         Run an async coroutine from a synchronous context.
         """
@@ -98,7 +100,8 @@ class RedisKeyStoreCache(KeyStoreInterface):
         if self._redis is not None:
             raw = self._redis.get(cache_key)
             if raw is not None:
-                return json.loads(raw)
+                cached: Dict[str, Any] = json.loads(raw)
+                return cached
 
         record = await self._backend.get_key_by_hash(key_hash)
         if record and self._redis is not None:
@@ -111,7 +114,8 @@ class RedisKeyStoreCache(KeyStoreInterface):
         if self._redis is not None:
             raw = self._redis.get(cache_key)
             if raw is not None:
-                return json.loads(raw)
+                cached: Dict[str, Any] = json.loads(raw)
+                return cached
 
         record = await self._backend.get_key_by_id(key_id)
         if record and self._redis is not None:

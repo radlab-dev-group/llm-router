@@ -47,7 +47,7 @@ def _make_shared_redis_client(kwargs: Dict[str, Any]) -> Optional[redis.Redis]:
     A RuntimeError is raised if Redis refuses the connection so that
     startup failure is immediate rather than surfacing on the first request.
     """
-    client = kwargs.get("redis_client")
+    client: Optional[redis.Redis] = kwargs.get("redis_client")
     if client is not None:
         return client
     host = kwargs.get("redis_host") or "127.0.0.1"

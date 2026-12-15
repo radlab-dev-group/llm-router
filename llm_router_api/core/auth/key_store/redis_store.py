@@ -170,7 +170,7 @@ class RedisKeyStore(KeyStoreInterface):
                     continue
                 raw = self._redis.get(key)
                 if raw:
-                    record = json.loads(raw)
+                    record: Dict[str, Any] = json.loads(raw)
                     if record.get("key_hash") == key_hash and record.get(
                         "is_active"
                     ):
@@ -183,7 +183,7 @@ class RedisKeyStore(KeyStoreInterface):
         raw = self._redis.get(self._key(key_id))
         if not raw:
             return None
-        record = json.loads(raw)
+        record: Dict[str, Any] = json.loads(raw)
         if not record.get("is_active"):
             return None
         return record

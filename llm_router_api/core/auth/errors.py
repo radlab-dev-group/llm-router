@@ -5,7 +5,7 @@ Auth error codes and messages.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 
 @dataclass(frozen=True)
@@ -89,7 +89,7 @@ def auth_error_response(reason: str, status_code: int) -> Dict[str, Any]:
     }
 
 
-def auth_429_response(retry_after: int) -> Dict[str, Any]:
+def auth_429_response(retry_after: Union[int, str]) -> Dict[str, Any]:
     """
     Build a 429 Too Many Requests response.
 

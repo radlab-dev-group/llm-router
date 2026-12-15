@@ -30,7 +30,7 @@ try:
     )
 
     _REGISTRY = CollectorRegistry()
-    multiprocess.MultiProcessCollector(_REGISTRY)
+    multiprocess.MultiProcessCollector(_REGISTRY)  # type: ignore[no-untyped-call]
 
     IS_PROMETHEUS_AVAILABLE = True
 except ImportError:

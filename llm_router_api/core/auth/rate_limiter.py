@@ -11,10 +11,15 @@ import time
 import uuid
 import redis
 
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from dataclasses import dataclass
 
 from llm_router_api.base.constants import LLM_ROUTER_AUTH_REDIS_PROTOCOL
+
+if TYPE_CHECKING:
+    # redis 8 dropped the top-level ``redis.Script`` alias; the class itself
+    # still lives here.  Annotation-only — never imported at runtime.
+    from redis.commands.core import Script
 
 # Atomic Lua script: remove old entries, check the limit, and optionally
 # add the request. Returns an array {allowed, remaining_or_oldest_ts}:
@@ -103,9 +108,9 @@ class RedisRateLimiter:
             )
         self.WINDOW = window
         # Register the Lua script once on first use (EVALSHA optimization)
-        self._atomic_script: Optional[redis.Script] = None
+        self._atomic_script: Optional[Script] = None
 
-    def _get_atomic_script(self) -> redis.Script:
+    def _get_atomic_script(self) -> Script:
         """
         Return a registered EVALSHA-ready Script for the atomic rate-limit logic.
         """

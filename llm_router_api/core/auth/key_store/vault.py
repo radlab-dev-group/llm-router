@@ -404,7 +404,7 @@ class VaultKeyStore(KeyStoreInterface):
     async def create_key(self, record: Dict[str, Any]) -> str:
         # The vault write goes directly to vault (backend), cache invalidated afterwards
         record = dict(record)  # prevent mutating caller's dict
-        key_plain = record.pop("key_plain")
+        key_plain: str = record.pop("key_plain")
         key_hash = bcrypt.hashpw(
             bcrypt_password(key_plain), bcrypt.gensalt()
         ).decode()
