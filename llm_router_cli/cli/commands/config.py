@@ -390,7 +390,7 @@ class ConfigCommand(BaseCommand):
         entry: Dict[str, Any] = {
             "id": provider_id,
             "api_host": f"{protocol}://{host}:{port}",
-            "api_token": "",
+            "api_token": "",  # nosec B105 - empty scaffold default
             "api_type": api_type,
             "input_size": 0,
             "model_path": safe_model,

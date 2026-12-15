@@ -913,14 +913,14 @@ class VertexAiConverters:
                         "logprobs": None,
                         "finish_reason": finish_reason or "stop",
                         "stop_reason": None,
-                        "token_ids": None,
+                        "token_ids": None,  # nosec B105 - vLLM wire format
                     }
                 ],
                 "service_tier": None,
                 "system_fingerprint": None,
                 "usage": cls._usage(response.get("usageMetadata")),
                 "prompt_logprobs": None,
-                "prompt_token_ids": None,
+                "prompt_token_ids": None,  # nosec B105 - vLLM wire format
                 "kv_transfer_params": None,
             }
 

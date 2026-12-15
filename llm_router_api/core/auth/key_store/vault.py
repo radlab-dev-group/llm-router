@@ -45,7 +45,7 @@ class VaultKeyStore(KeyStoreInterface):
     HashiCorp Vault KV v2 as the source of truth for API keys.
     """
 
-    def __init__(
+    def __init__(  # nosec B107 - "" means "not supplied", not a secret
         self,
         addr: str,
         mount_path: str,

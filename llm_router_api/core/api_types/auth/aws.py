@@ -96,7 +96,7 @@ class AwsCredentials:
 
     __slots__ = ("access_key", "secret_key", "session_token", "expires_at", "source")
 
-    def __init__(
+    def __init__(  # nosec B107 - "" means "not supplied", not a secret
         self,
         access_key: str,
         secret_key: str,

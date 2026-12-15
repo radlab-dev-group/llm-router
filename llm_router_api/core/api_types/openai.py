@@ -365,7 +365,7 @@ class OpenAIConverters:
                         "logprobs": None,
                         "finish_reason": response.get("done_reason", "stop"),
                         "stop_reason": None,
-                        "token_ids": None,
+                        "token_ids": None,  # nosec B105 - vLLM wire format
                     }
                 ],
                 "service_tier": None,
@@ -377,6 +377,6 @@ class OpenAIConverters:
                     "prompt_tokens_details": None,
                 },
                 "prompt_logprobs": None,
-                "prompt_token_ids": None,
+                "prompt_token_ids": None,  # nosec B105 - vLLM wire format
                 "kv_transfer_params": None,
             }
