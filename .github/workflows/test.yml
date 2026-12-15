@@ -32,3 +32,6 @@ jobs:
     # requesting 'contents: write', but is only allowed 'contents: read'").
     permissions:
       contents: write
+
+  container-smoke:
+    uses: ./.github/workflows/container-smoke.yml

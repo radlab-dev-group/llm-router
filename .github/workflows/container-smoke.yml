@@ -1,0 +1,24 @@
+name: _Container Smoke
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The image was built but never started before being pushed; a broken
+# Dockerfile was caught by the release build only. `scripts/container-smoke.sh`
+# builds the image, starts it and probes /health, /api/ping and /v1/models —
+# the endpoints that answer without any model or provider behind them.
+jobs:
+  container-smoke:
+    name: Container smoke (build, start, probe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build, start and probe
+        run: bash scripts/container-smoke.sh
