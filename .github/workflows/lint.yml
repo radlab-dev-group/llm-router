@@ -82,6 +82,12 @@ jobs:
         with:
           version: v3.12.3
 
+      # charts/ is gitignored, so a fresh checkout has no redis subchart and
+      # `helm template` refuses to render.  Chart.lock pins the digest, so the
+      # build is reproducible — and it fails when the lock goes stale.
+      - name: Chart dependencies
+        run: helm dependency build helm_charts/llm-router
+
       - name: Lint and template
         run: |
           helm lint helm_charts/llm-router
