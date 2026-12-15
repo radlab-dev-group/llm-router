@@ -26,10 +26,10 @@ from llm_router_api.base.constants import USE_PROMETHEUS, REST_API_LOG_LEVEL
 # ----------------------------------------------------------------------
 IS_PROMETHEUS_AVAILABLE = False
 _REGISTRY: Any = None
-Counter: Any = None
-Gauge: Any = None
-Histogram: Any = None
-generate_latest: Any = None
+Counter: Any = None  # pylint: disable=invalid-name
+Gauge: Any = None  # pylint: disable=invalid-name
+Histogram: Any = None  # pylint: disable=invalid-name
+generate_latest: Any = None  # pylint: disable=invalid-name
 CONTENT_TYPE_LATEST: Any = None
 try:
     # Directory where each worker stores its own *.db* files.

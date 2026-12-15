@@ -493,5 +493,5 @@ class FirstAvailableOptimStrategy(FirstAvailableStrategy):
         suffixes = (":last_host", ":hosts")
         for suffix in suffixes:
             for key in self.redis_client.scan_iter(match=f"*{suffix}"):
-                self.logger.debug(f"Removing {self} => {key} from redis")
+                self.logger.debug("Removing %s => %s from redis", self, key)
                 self.redis_client.delete(key)
