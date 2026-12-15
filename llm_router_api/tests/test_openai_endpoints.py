@@ -99,7 +99,22 @@ class TestOpenAIResponseHandlerConverters:
             "prompt_tokens": 2,
             "completion_tokens": 3,
             "total_tokens": 5,
+            "prompt_tokens_details": None,
         }
+
+    def test_anthropic_cache_is_added_into_the_prompt(self):
+        """The cache split sits beside ``input_tokens``; the prompt is the sum."""
+        body = dict(_ANTHROPIC_CHAT)
+        body["usage"] = {
+            "input_tokens": 2,
+            "cache_read_input_tokens": 30,
+            "cache_creation_input_tokens": 5,
+            "output_tokens": 3,
+        }
+        out = openai_ep.OpenAIResponseHandler._convert_response(_FakeResponse(body))
+        assert out["usage"]["prompt_tokens"] == 37
+        assert out["usage"]["total_tokens"] == 40
+        assert out["usage"]["prompt_tokens_details"] == {"cached_tokens": 30}
 
     def test_ollama_marker_wins_over_anthropic(self):
         body = dict(

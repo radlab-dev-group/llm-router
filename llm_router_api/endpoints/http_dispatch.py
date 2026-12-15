@@ -31,6 +31,7 @@ from llm_router_api.core.errors import (
 from llm_router_api.core.provider_attempts import with_attempted_provider
 from llm_router_api.core import request_context
 from llm_router_api.core.usage import UsageReporter
+from llm_router_api.core.usage_tap import extract_usage
 from llm_router_api.base.constants import REQUEST_DEADLINE_SECONDS
 
 # ---------------------------------------------------------------------------
@@ -94,23 +95,6 @@ class RetryPolicy:
     TIME_TO_WAIT_SEC = TIME_TO_WAIT_SEC
     MAX_RECONNECTIONS = MAX_RECONNECTIONS
     MAX_BACKOFF_SEC = MAX_BACKOFF_SEC
-
-
-def _usage_count(usage: Dict[str, Any], *names: str) -> int:
-    """
-    Return the first positive token count among *names*, or ``0``.
-    """
-    for name in names:
-        value = usage.get(name)
-        if value is None or isinstance(value, bool):
-            continue
-        try:
-            number = int(value)
-        except (TypeError, ValueError):
-            continue
-        if number > 0:
-            return number
-    return 0
 
 
 class HttpDispatch:
@@ -722,19 +706,22 @@ class HttpDispatch:
 
         Every converter normalises ``usage`` into the OpenAI shape, so this one
         place covers all api types on the non‑streaming path; streamed bodies
-        are accounted for by :mod:`llm_router_api.core.usage_tap` instead.
+        are accounted for by :mod:`llm_router_api.core.usage_tap` instead —
+        through the tap's own :func:`extract_usage`, so the cached part of the
+        prompt is read here too, off the ``prompt_tokens_details`` the
+        converters carry through.
         """
         if not isinstance(response, dict):
             return
-        usage = response.get("usage")
-        if not isinstance(usage, dict):
-            return
-        prompt_tokens = _usage_count(usage, "prompt_tokens", "input_tokens")
-        completion_tokens = _usage_count(usage, "completion_tokens", "output_tokens")
+        prompt_tokens, completion_tokens, _total, cached_tokens = extract_usage(
+            response
+        )
+        prompt_tokens = prompt_tokens or 0
+        completion_tokens = completion_tokens or 0
         if not prompt_tokens and not completion_tokens:
             return
         UsageReporter(metrics=rm_err, provider=api_model_provider).record(
-            prompt_tokens, completion_tokens
+            prompt_tokens, completion_tokens, cached_tokens or 0
         )
 
     @staticmethod

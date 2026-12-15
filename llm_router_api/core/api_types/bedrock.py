@@ -872,12 +872,15 @@ class BedrockConverters:
             data = usage if isinstance(usage, dict) else {}
             prompt_tokens = int(data.get("inputTokens") or 0)
             completion_tokens = int(data.get("outputTokens") or 0)
+            cached_tokens = int(data.get("cacheReadInputTokens") or 0)
             total = int(data.get("totalTokens") or prompt_tokens + completion_tokens)
             return {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": total,
-                "prompt_tokens_details": None,
+                "prompt_tokens_details": (
+                    {"cached_tokens": cached_tokens} if cached_tokens else None
+                ),
                 "completion_tokens_details": {"reasoning_tokens": 0},
             }
 

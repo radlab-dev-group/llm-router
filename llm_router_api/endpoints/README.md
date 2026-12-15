@@ -59,10 +59,14 @@ Everything else below needs a key once auth is on; the permission in brackets co
 - **GET** `/api/version` – Return the router version → `{"version": "<semver>", "stream": false}` (`builtin`); this is the
   path `llm_router_lib` clients call.
 - **GET** `/api/usage` – Token usage and cost of the calling key for the current month →
-  `{"status": true, "body": {"requests": …, "input_tokens": …, "output_tokens": …,
-  "input_cost_usd": …, "output_cost_usd": …, "cost_usd": …, "by_model": […]}}` (`builtin`);
+  `{"status": true, "body": {"requests": …, "input_tokens": …, "cached_tokens": …,
+  "output_tokens": …, "input_cost_usd": …, "cached_cost_usd": …, "output_cost_usd": …,
+  "cost_usd": …, "by_model": […]}}` (`builtin`);
   `?key_id=`, `?period=YYYY-MM` and `?by_model=false` narrow it.  The cost fields carry the
-  per-direction split the provider's `pricing` block is set in.
+  per-direction split the provider's `pricing` block is set in, `cached_tokens` is the
+  part of the input the provider's prefix cache served — a subset of `input_tokens`, not
+  an addition to it — and `cached_cost_usd` is what that part cost on its own, a subset
+  of `input_cost_usd` the same way.
   `?by_key=true` adds a `keys` array: every key with its totals and its own per‑model rows.
   `?by_provider=true` attaches the providers' rows to every `by_model` row: what each of the
   model's providers served.

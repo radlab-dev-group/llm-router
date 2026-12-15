@@ -6,7 +6,8 @@
         {
           "pricing": {
             "input": 0.0,
-            "output": 0.0
+            "output": 0.0,
+            "cache": 0.0
           },
           "id": "gemma3_12b-vllm-X:7000",
           "api_host": "http://xxx.xxx.xxx.xxx:7000/",
@@ -22,7 +23,8 @@
         {
           "pricing": {
             "input": 0.0,
-            "output": 0.0
+            "output": 0.0,
+            "cache": 0.0
           },
           "id": "gemma3_12b-vllm-X:7001",
           "api_host": "http://xxx.xxx.xxx.xxx:7001/",
@@ -43,7 +45,8 @@
         {
           "pricing": {
             "input": 0.1,
-            "output": 0.4
+            "output": 0.4,
+            "cache": 0.025
           },
           "id": "google_gemini_2_5-flash-lite",
           "api_host": "https://generativelanguage.googleapis.com/v1beta/openai/",
@@ -75,7 +78,8 @@
           },
           "pricing": {
             "input": 0.3,
-            "output": 2.5
+            "output": 2.5,
+            "cache": 0.075
           }
         }
       ]
@@ -87,7 +91,8 @@
         {
           "pricing": {
             "input": 3.0,
-            "output": 15.0
+            "output": 15.0,
+            "cache": 0.3
           },
           "id": "bedrock-claude-sonnet-4",
           "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
@@ -108,7 +113,8 @@
       "providers": [
         {
           "pricing": {
-            "input": 0.02
+            "input": 0.02,
+            "cache": 0.0
           },
           "id": "bedrock-titan-embed-v2",
           "api_host": "https://bedrock-runtime.eu-central-1.amazonaws.com",
@@ -132,7 +138,8 @@
         {
           "pricing": {
             "input": 2.5,
-            "output": 10.0
+            "output": 10.0,
+            "cache": 1.25
           },
           "id": "azure-gpt4o-1",
           "api_host": "https://YOUR-RESOURCE.openai.azure.com",
@@ -156,7 +163,8 @@
         {
           "pricing": {
             "input": 0.5,
-            "output": 1.5
+            "output": 1.5,
+            "cache": 0.25
           },
           "id": "openai-gpt3_5-t-0125",
           "api_host": "https://api.openai.com",
@@ -175,7 +183,8 @@
         {
           "pricing": {
             "input": 0.0,
-            "output": 0.0
+            "output": 0.0,
+            "cache": 0.0
           },
           "id": "gpt-oss-120b-ollama-Z:11434",
           "api_host": "http://xxx.xxx.xxx.xxx:11434",
@@ -197,7 +206,8 @@
         {
           "pricing": {
             "input": 0.0,
-            "output": 0.0
+            "output": 0.0,
+            "cache": 0.0
           },
           "id": "nomic-embed-text-ollama-X",
           "api_host": "http://xxx.xxx.xxx.xxx:11434",
@@ -215,7 +225,8 @@
         {
           "pricing": {
             "input": 0.0,
-            "output": 0.0
+            "output": 0.0,
+            "cache": 0.0
           },
           "id": "mock-echo",
           "api_host": "mock://local",
@@ -234,7 +245,8 @@
         {
           "pricing": {
             "input": 0.0,
-            "output": 0.0
+            "output": 0.0,
+            "cache": 0.0
           },
           "id": "mock-echo-slow",
           "api_host": "mock://local",
@@ -259,7 +271,8 @@
       "providers": [
         {
           "pricing": {
-            "input": 0.0
+            "input": 0.0,
+            "cache": 0.0
           },
           "id": "mock-embed",
           "api_host": "mock://local",

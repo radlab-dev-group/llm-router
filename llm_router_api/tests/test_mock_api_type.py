@@ -507,7 +507,7 @@ class TestStreamFrames:
         for frame in self._stream():
             tap.feed(frame)
         tap.close()
-        prompt, completion, _ = tap.totals
+        prompt, completion, _total, _cached = tap.totals
         assert prompt is not None and completion is not None
 
 

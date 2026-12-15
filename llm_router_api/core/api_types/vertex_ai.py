@@ -823,6 +823,7 @@ class VertexAiConverters:
             prompt_tokens = int(usage.get("promptTokenCount") or 0)
             completion_tokens = int(usage.get("candidatesTokenCount") or 0)
             reasoning_tokens = int(usage.get("thoughtsTokenCount") or 0)
+            cached_tokens = int(usage.get("cachedTokensCount") or 0)
             total = int(
                 usage.get("totalTokenCount")
                 or prompt_tokens + completion_tokens + reasoning_tokens
@@ -831,7 +832,9 @@ class VertexAiConverters:
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
                 "total_tokens": total,
-                "prompt_tokens_details": None,
+                "prompt_tokens_details": (
+                    {"cached_tokens": cached_tokens} if cached_tokens else None
+                ),
                 "completion_tokens_details": {
                     "reasoning_tokens": reasoning_tokens,
                 },

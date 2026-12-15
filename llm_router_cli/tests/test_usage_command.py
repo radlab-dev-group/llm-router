@@ -73,9 +73,11 @@ class FakeLedger:
             "key_id": key_id or "*",
             "requests": 3,
             "input_tokens": 400,
+            "cached_tokens": 120,
             "output_tokens": 70,
             "total_tokens": 470,
             "input_cost_usd": 0.29,
+            "cached_cost_usd": 0.18,
             "output_cost_usd": 8.21,
             "cost_usd": 8.5,
             "backend": "redis",
@@ -84,9 +86,11 @@ class FakeLedger:
                     "model": "claude-4-opus",
                     "requests": 1,
                     "input_tokens": 320,
+                    "cached_tokens": 120,
                     "output_tokens": 30,
                     "total_tokens": 350,
                     "input_cost_usd": 0.24,
+                    "cached_cost_usd": 0.18,
                     "output_cost_usd": 8.01,
                     "cost_usd": 8.25,
                 },
@@ -94,9 +98,11 @@ class FakeLedger:
                     "model": "google_gemma-3",
                     "requests": 2,
                     "input_tokens": 100,
+                    "cached_tokens": 0,
                     "output_tokens": 20,
                     "total_tokens": 120,
                     "input_cost_usd": 0.05,
+                    "cached_cost_usd": 0.0,
                     "output_cost_usd": 0.20,
                     "cost_usd": 0.25,
                 },
@@ -109,9 +115,11 @@ class FakeLedger:
                     "provider_id": "opus-7000",
                     "requests": 1,
                     "input_tokens": 320,
+                    "cached_tokens": 120,
                     "output_tokens": 30,
                     "total_tokens": 350,
                     "input_cost_usd": 0.24,
+                    "cached_cost_usd": 0.18,
                     "output_cost_usd": 8.01,
                     "cost_usd": 8.25,
                 }
@@ -134,9 +142,11 @@ class FakeLedger:
                     "key_id": "key-abc",
                     "requests": 3,
                     "input_tokens": 400,
+                    "cached_tokens": 120,
                     "output_tokens": 70,
                     "total_tokens": 470,
                     "input_cost_usd": 0.29,
+                    "cached_cost_usd": 0.18,
                     "output_cost_usd": 8.21,
                     "cost_usd": 8.5,
                     "by_model": [
@@ -144,9 +154,11 @@ class FakeLedger:
                             "model": "claude-4-opus",
                             "requests": 1,
                             "input_tokens": 320,
+                            "cached_tokens": 120,
                             "output_tokens": 30,
                             "total_tokens": 350,
                             "input_cost_usd": 0.24,
+                            "cached_cost_usd": 0.18,
                             "output_cost_usd": 8.01,
                             "cost_usd": 8.25,
                         },
@@ -154,9 +166,11 @@ class FakeLedger:
                             "model": "google_gemma-3",
                             "requests": 2,
                             "input_tokens": 100,
+                            "cached_tokens": 0,
                             "output_tokens": 20,
                             "total_tokens": 120,
                             "input_cost_usd": 0.05,
+                            "cached_cost_usd": 0.0,
                             "output_cost_usd": 0.20,
                             "cost_usd": 0.25,
                         },
@@ -166,9 +180,11 @@ class FakeLedger:
                     "key_id": "key-xyz",
                     "requests": 1,
                     "input_tokens": 7,
+                    "cached_tokens": 0,
                     "output_tokens": 3,
                     "total_tokens": 10,
                     "input_cost_usd": 0.0,
+                    "cached_cost_usd": 0.0,
                     "output_cost_usd": 0.0,
                     "cost_usd": 0.0,
                     "by_model": [],
@@ -264,6 +280,7 @@ def test_table_shows_the_totals(capsys, ledger):
     assert "total tokens" in out
     assert "470" in out
     assert "input cost" in out
+    assert "cached cost" in out
     assert "output cost" in out
     assert "$0.2900" in out
     assert "$8.2100" in out
@@ -294,18 +311,26 @@ def test_by_model_table(capsys, ledger):
     assert "Per model:" in out
     assert "claude-4-opus" in out
     assert "google_gemma-3" in out
-    assert "input tokens  output tokens  total tokens" in out
-    assert "total tokens  input cost  output cost" in out
+    assert "requests  |  input tokens" in out
+    assert "input tokens  cached tokens  output tokens" in out
+    assert "total tokens  |  input cost  cached cost" in out
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
     assert row == [
         "claude-4-opus",
+        "|",
         "1",
+        "|",
         "320",
+        "120",
         "30",
         "350",
+        "|",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
 
 
@@ -751,15 +776,45 @@ def test_by_key_lists_every_key_with_its_models(capsys, ledger):
     row = next(ln for ln in out.splitlines() if "claude-4-opus" in ln).split()
     assert row == [
         "claude-4-opus",
+        "|",
         "1",
+        "|",
         "320",
+        "120",
         "30",
         "350",
+        "|",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
     assert ledger.key_calls == [{"key_id": None, "period": PERIOD}]
+
+
+def test_the_per_key_totals_are_fenced_into_groups(capsys, ledger):
+    UsageCommand.run(["show", "--by-key", "--period", PERIOD])
+    out = capsys.readouterr().out
+    row = next(
+        ln for ln in out.splitlines() if "$8.5000" in ln and "|" in ln
+    ).split()
+    assert row == [
+        "3",
+        "|",
+        "400",
+        "120",
+        "70",
+        "470",
+        "|",
+        "$0.2900",
+        "$0.1800",
+        "$8.2100",
+        "|",
+        "$8.5000",
+        "|",
+    ]
 
 
 def test_by_key_with_a_key_id_reads_only_that_key(capsys, ledger):
@@ -834,23 +889,37 @@ def test_by_provider_nests_the_provider_rows(capsys, ledger):
     assert provider_line.startswith("  opus-7000")
     assert model_line.split() == [
         "claude-4-opus",
+        "|",
         "1",
+        "|",
         "320",
+        "120",
         "30",
         "350",
+        "|",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
     assert provider_line.split() == [
         "opus-7000",
+        "|",
         "1",
+        "|",
         "320",
+        "120",
         "30",
         "350",
+        "|",
         "$0.2400",
+        "$0.1800",
         "$8.0100",
+        "|",
         "$8.2500",
+        "|",
     ]
 
 

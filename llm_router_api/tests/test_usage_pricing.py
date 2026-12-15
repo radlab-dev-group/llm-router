@@ -106,6 +106,25 @@ class TestFromConfig:
     def test_non_dict_config(self):
         assert ProviderPricing.from_config(None) is None  # type: ignore[arg-type]
 
+    def test_cache_price(self):
+        pricing = ProviderPricing.from_config(
+            _provider({"input": 3.0, "output": 15.0, "cache": 0.3})
+        )
+        assert pricing is not None
+        assert pricing.cache_per_mtok == 0.3
+
+    def test_cache_price_absent_reads_none(self):
+        pricing = ProviderPricing.from_config(_provider({"input": 3.0}))
+        assert pricing is not None
+        assert pricing.cache_per_mtok is None
+
+    def test_bad_cache_price_degrades_to_none(self):
+        pricing = ProviderPricing.from_config(
+            _provider({"input": 1.0, "cache": "cheap"})
+        )
+        assert pricing is not None
+        assert pricing.cache_per_mtok is None
+
 
 class TestInheritIntoModel:
     """The model-level block is the fallback for unpriced providers."""
@@ -147,6 +166,18 @@ class TestInheritIntoModel:
         cfg["providers"][0]["pricing"]["input"] = 99.0
         assert cfg["pricing"]["input"] == 1.0
 
+    def test_the_cache_price_travels_with_the_block(self):
+        cfg = {
+            "pricing": {"input": 3.0, "output": 15.0, "cache": 0.3},
+            "providers": [_provider()],
+        }
+        ProviderPricing.inherit_into_model(cfg)
+        assert cfg["providers"][0]["pricing"] == {
+            "input": 3.0,
+            "output": 15.0,
+            "cache": 0.3,
+        }
+
     def test_non_dict_model_cfg(self):
         ProviderPricing.inherit_into_model(None)  # type: ignore[arg-type]
 
@@ -176,6 +207,90 @@ class TestCostUsd:
         assert pricing.cost_usd(0, 0) == 0.0
 
 
+class TestCachePricing:
+    """The ``cache`` price — what a prefix‑cache hit costs, per 1M."""
+
+    def test_the_cached_part_is_priced_at_the_cache_price(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        # 700k uncached @2/M + 300k cached @0.5/M == 1.4 + 0.15
+        assert round(pricing.cost_usd(TOKENS_PER_UNIT, 0, 300_000), 10) == 1.55
+
+    def test_the_output_stays_beside_the_cache_split(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        # 1M in (300k of it cached) + 1M out == 1.55 + 8
+        assert (
+            round(pricing.cost_usd(TOKENS_PER_UNIT, TOKENS_PER_UNIT, 300_000), 6)
+            == 9.55
+        )
+
+    def test_without_a_cache_price_the_input_price_is_used(self):
+        pricing = ProviderPricing(input_per_mtok=2.0)
+        # No ``cache`` in the block: the count only ever splits the input
+        # cost, it does not raise it — the fallback is the input price.
+        assert round(pricing.cost_usd(TOKENS_PER_UNIT, 0, 300_000), 10) == 2.0
+
+    def test_no_cached_tokens_is_the_plain_input_cost(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        assert round(pricing.cost_usd(TOKENS_PER_UNIT, 0), 10) == 2.0
+
+    def test_cached_is_clamped_to_the_prompt(self):
+        pricing = ProviderPricing(input_per_mtok=2.0, cache_per_mtok=0.5)
+        # More cached than the prompt: the cache cannot cover more than the
+        # prompt, and the excess drops instead of going negative.
+        assert round(pricing.cost_usd(100, 0, 500), 10) == round(
+            100 * 0.5 / TOKENS_PER_UNIT, 10
+        )
+
+    def test_a_negative_cached_count_is_ignored(self):
+        pricing = ProviderPricing(input_per_mtok=2.0, cache_per_mtok=0.5)
+        assert round(pricing.cost_usd(100, 0, -5), 10) == round(
+            100 * 2.0 / TOKENS_PER_UNIT, 10
+        )
+
+    def test_a_cache_price_without_an_input_price_prices_nothing(self):
+        pricing = ProviderPricing(cache_per_mtok=0.5)
+        assert pricing.cost_usd(TOKENS_PER_UNIT, 0, 100) == 0.0
+
+    def test_the_cached_part_costs_its_own_amount(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        # 300k cached @0.5/M, priced on its own: 0.15
+        assert round(pricing.cached_cost_usd(300_000), 10) == 0.15
+
+    def test_without_a_cache_price_the_input_price_is_the_fallback(self):
+        pricing = ProviderPricing(input_per_mtok=2.0)
+        # No ``cache`` in the block: the cost only ever splits the input
+        # cost, it does not raise it — the fallback is the input price.
+        assert round(pricing.cached_cost_usd(300_000), 10) == 0.6
+
+    def test_the_two_parts_add_up_to_the_whole_prompt(self):
+        pricing = ProviderPricing(
+            input_per_mtok=2.0, output_per_mtok=8.0, cache_per_mtok=0.5
+        )
+        # The split decomposes cost_usd to the cent: the uncached part at
+        # the input price plus the cached part is what it charges.
+        whole = pricing.cost_usd(TOKENS_PER_UNIT, 0, 300_000)
+        uncached = (TOKENS_PER_UNIT - 300_000) * 2.0 / TOKENS_PER_UNIT
+        assert round(whole, 10) == round(
+            uncached + pricing.cached_cost_usd(300_000), 10
+        )
+
+    def test_no_input_price_means_no_cache_cost(self):
+        assert ProviderPricing(cache_per_mtok=0.5).cached_cost_usd(100) == 0.0
+        assert ProviderPricing().cached_cost_usd(100) == 0.0
+
+    def test_a_negative_count_is_ignored(self):
+        pricing = ProviderPricing(input_per_mtok=2.0, cache_per_mtok=0.5)
+        assert pricing.cached_cost_usd(-5) == 0.0
+
+
 class TestAsDict:
     """Only the fields that are set are serialised."""
 
@@ -184,6 +299,13 @@ class TestAsDict:
 
     def test_input_only(self):
         assert ProviderPricing(1.0, None).as_dict() == {"input": 1.0}
+
+    def test_cache_when_set(self):
+        assert ProviderPricing(1.0, 2.0, 0.5).as_dict() == {
+            "input": 1.0,
+            "output": 2.0,
+            "cache": 0.5,
+        }
 
     def test_currency_only_when_not_default(self):
         assert ProviderPricing(1.0, currency="PLN").as_dict() == {
