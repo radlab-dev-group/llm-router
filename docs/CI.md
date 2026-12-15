@@ -31,10 +31,11 @@ Matrix of **3 suites × 5 interpreters**: `api` (`llm_router_api/tests`),
 3.10, 3.11, 3.12, 3.13 and 3.14. Each cell runs
 `pytest <suite> -q -p no:cacheprovider`.
 
-`setup.py` promises `>=3.10`, so the older interpreters are checked — but only
-the release interpreter gates the branch. A matrix entry with `gating: false`
-reports failure without blocking (`continue-on-error`); flip it to
-`gating: true` once a version has been seen green to make it a hard requirement.
+`setup.py` promises `>=3.10`, so the older interpreters are checked — and the
+promise is what gates the branch: the *oldest* supported interpreter (3.10) has
+`gating: true`, because it is the one that breaks first and silently. A matrix
+entry with `gating: false` reports failure without blocking
+(`continue-on-error`).
 
 The manual smoke scripts under `examples/integration/` are **not** part of this:
 they require a live router, so nothing here runs them.
