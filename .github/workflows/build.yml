@@ -24,6 +24,10 @@ jobs:
 
   version-consistency:
     uses: ./.github/workflows/version-consistency.yml
+    # The `contents: write` grant explained in `test.yml`: the called
+    # workflow may not ask for more than the caller allows.
+    permissions:
+      contents: write
 
   docker:
     needs: [tests, coverage, lint, version-consistency]
