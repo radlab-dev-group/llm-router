@@ -65,6 +65,10 @@ plumbing is configured, so the floor covers in-process execution only.
   that ties the rendering to the version source: the rendered Deployment must
   pull `quay.io/radlab/llm-router:<.version>`. The chart had no validation
   job, which is how chart regressions reached `main` before.
+- `pip-audit`: audits `requirements.lock` — the exact version set the Docker
+  image installs — against the advisory databases, without installing
+  anything.  A known-vulnerable pin fails the build; paying it down means
+  regenerating the lock (`scripts/generate-lock.sh`).
 
 ### Version consistency (`_Version Consistency` — `version-consistency.yml`)
 
@@ -205,12 +209,6 @@ coverage where there is none:
 - **The example scripts still need a human.** The `container-smoke` job starts
   a live router, but nothing drives `examples/integration/smoke_*` against it;
   they are run by hand today.
-- **No Helm validation.** No `helm lint` / `helm template` job, which is why the
-  chart regressions reported in the code review (an unrendered `image.tag`
-  template, an `appVersion` three releases behind) reached `main`.
-  `version-consistency` now covers the version half of that, not the rendering.
-- **No dependency review / Dependabot**, and no vulnerability scanner beyond
-  `bandit` (which reads source, not the dependency tree).
 - **No publish dry-run**: `twine upload` and `docker push` are the first time an
   artifact is exercised.
 - **Subprocess coverage** is not collected (see the coverage job above).

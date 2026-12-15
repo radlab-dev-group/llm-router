@@ -96,6 +96,29 @@ jobs:
             exit 1
           fi
 
+  # bandit reads the source, not the dependency tree. This audits the set of
+  # versions the Docker image actually installs (`requirements.lock`), without
+  # installing anything: a known-vulnerable pin in the lock fails the build,
+  # and paying it down means regenerating the lock (`scripts/generate-lock.sh`).
+  pip-audit:
+    name: Lint (pip-audit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install pip-audit
+        run: pip install --upgrade pip-audit
+
+      - name: Audit the locked dependency set
+        run: pip-audit -r requirements.lock
+
   # mypy / pylint / bandit, configured in this repo for a long time and never
   # run.  The code is too far behind for a hard gate, so each package carries a
   # baseline in `scripts/lint-baselines.txt` and only *additional* findings fail
