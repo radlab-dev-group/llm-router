@@ -12,7 +12,7 @@ installed.
 import os
 import time
 
-from typing import Optional
+from typing import Optional, Tuple
 from flask import Flask, request, Response
 
 from rdl_ml_utils.utils.logger import prepare_logger
@@ -125,20 +125,20 @@ class PrometheusMetrics:
     # ------------------------------------------------------------------
     # Register the ``/metrics`` endpoint – it uses our custom registry.
     # ------------------------------------------------------------------
-    def register_metrics_ep(self):
+    def register_metrics_ep(self) -> None:
         """
         Register the ``/metrics`` endpoint on the Flask app.
         """
 
         @self.flask_app.route(self.METRICS_EP)
-        def prometheus_metrics():
+        def prometheus_metrics() -> Response:
             data, content_type = self._metrics_endpoint()
             return Response(data, mimetype=content_type)
 
     # ------------------------------------------------------------------
     # Create all metric objects with the custom registry.
     # ------------------------------------------------------------------
-    def _prepare_request_hooks(self):
+    def _prepare_request_hooks(self) -> None:
         """
         Initialise Prometheus metric objects for request counting and latency.
         """
@@ -225,7 +225,7 @@ class PrometheusMetrics:
     # Flask request hooks – unchanged logic, only the metric objects
     # are now the multiprocess‑aware ones created above.
     # ------------------------------------------------------------------
-    def _register_request_hooks(self):
+    def _register_request_hooks(self) -> None:
         """
         Attach Flask ``before_request`` and ``after_request`` hooks.
         """
@@ -233,7 +233,7 @@ class PrometheusMetrics:
         self._logger.info("[Prometheus] registering metrics request hooks")
 
         @self.flask_app.before_request
-        def _start_timer():
+        def _start_timer() -> None:
             request.start_time = time.time()
             # Increment in‑progress gauge
             self.REQUEST_IN_PROGRESS.inc()
@@ -246,7 +246,7 @@ class PrometheusMetrics:
                 ).observe(request.content_length)
 
         @self.flask_app.after_request
-        def _record_metrics(response):
+        def _record_metrics(response: Response) -> Response:
             if hasattr(request, "start_time"):
                 elapsed = time.time() - request.start_time
                 self.REQUEST_LATENCY.labels(
@@ -285,7 +285,7 @@ class PrometheusMetrics:
     # Generate the payload from the *custom* registry.
     # ------------------------------------------------------------------
     @staticmethod
-    def _metrics_endpoint():
+    def _metrics_endpoint() -> Tuple[bytes, str]:
         """
         Generate the Prometheus metrics payload.
 

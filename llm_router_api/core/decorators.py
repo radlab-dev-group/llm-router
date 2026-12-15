@@ -58,7 +58,7 @@ class EP:
     @staticmethod
     def require_params(
         func: Callable[[Any, Optional[Dict[str, Any]]], Any],
-    ) -> Callable:
+    ) -> Callable[..., Any]:
         """
         Validate required endpoint arguments before executing the wrapped method.
 
@@ -94,7 +94,7 @@ class EP:
         * The wrapper returns the result of *func* unchanged when validation passes.
         """
 
-        def wrapper(self, params: Optional[Dict[str, Any]] = None):
+        def wrapper(self: Any, params: Optional[Dict[str, Any]] = None) -> Any:
             # ``params`` may be ``None`` – treat it as an empty dict.
             #
             # ``_check_required_params`` raises :class:`ValueError` when a
@@ -112,7 +112,7 @@ class EP:
     @staticmethod
     def response_time(
         func: Callable[[Any, Optional[Dict[str, Any]]], Any],
-    ) -> Callable:
+    ) -> Callable[..., Any]:
         """
         Measure how long the wrapped endpoint method takes to execute.
 
@@ -145,7 +145,7 @@ class EP:
         True
         """
 
-        def wrapper(self, params: Optional[Dict[str, Any]] = None):
+        def wrapper(self: Any, params: Optional[Dict[str, Any]] = None) -> Any:
             start = time.time()
             result = func(self, params)
             end = time.time()

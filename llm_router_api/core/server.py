@@ -18,7 +18,9 @@ import os
 import signal
 import logging
 
-from typing import Any, Optional
+from flask import Flask
+
+from typing import Any, Dict, Optional
 
 from logging.handlers import RotatingFileHandler
 
@@ -83,7 +85,7 @@ def _writes_to(handler: logging.Handler, path: str) -> bool:
         return False
 
 
-def _ensure_flask_logger_handlers(app) -> None:
+def _ensure_flask_logger_handlers(app: Flask) -> None:
     """Make sure *app*'s log lines reach the application log file.
 
     ``rest_api._setup_dual_logging()`` puts a ``RotatingFileHandler`` on the
@@ -111,7 +113,7 @@ def _ensure_flask_logger_handlers(app) -> None:
     flask_logger.addHandler(fh)
 
 
-def run_flask_server(host: str, port: int, debug: bool = False):
+def run_flask_server(host: str, port: int, debug: bool = False) -> None:
     """
     Run the Flask development server for the LLM Proxy REST API.
 
@@ -153,7 +155,7 @@ def run_gunicorn_server(
     timeout: int = 0,
     log_level: str = "info",
     worker_class: Optional[str] = None,
-):
+) -> None:
     """
     Run the Flask app with Gunicorn
     (production-ready WSGI server with streaming support).
@@ -175,17 +177,19 @@ def run_gunicorn_server(
         Gunicorn settings when ``run`` is invoked.
         """
 
-        def __init__(self, app, options=None):
+        def __init__(
+            self, app: Any, options: Optional[Dict[str, Any]] = None
+        ) -> None:
             self.options = options or {}
             self.application = app
             super().__init__()
 
-        def load_config(self):
+        def load_config(self) -> None:
             for key, value in self.options.items():
                 if key in self.cfg.settings and value is not None:
                     self.cfg.set(key.lower(), value)
 
-        def load(self):
+        def load(self) -> Any:
             return self.application
 
     logger_level_app = (
@@ -240,7 +244,7 @@ def run_gunicorn_server(
     StandaloneApplication(app, options).run()
 
 
-def run_waitress_server(host: str, port: int, threads: int = 4):
+def run_waitress_server(host: str, port: int, threads: int = 4) -> None:
     """
     Run the Flask app with Waitress
     (pure-Python production server, Windows-friendly).

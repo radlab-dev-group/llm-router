@@ -9,6 +9,7 @@ cloud buckets) to be swapped transparently in the auditing subsystem.
 """
 
 import abc
+from typing import Any
 
 
 class AuditorLogStorageInterface(abc.ABC):
@@ -22,7 +23,7 @@ class AuditorLogStorageInterface(abc.ABC):
     """
 
     @abc.abstractmethod
-    def store_log(self, audit_log, audit_type: str):
+    def store_log(self, audit_log: Any, audit_type: str) -> None:
         """
         Persist an audit log entry.
 

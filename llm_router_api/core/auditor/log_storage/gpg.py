@@ -25,6 +25,8 @@ import gnupg
 from pathlib import Path
 from datetime import datetime
 
+from typing import Any
+
 from llm_router_api.core.auditor.log_storage.log_storage_interface import (
     AuditorLogStorageInterface,
 )
@@ -55,7 +57,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
         for encryption.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         """
         Create a new GPG‑based audit log storage instance.
 
@@ -81,7 +83,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
                     f"Failed to import public key from {self.AUDITOR_PUB_KEY_FILE}"
                 )
 
-    def store_log(self, audit_log, audit_type: str):
+    def store_log(self, audit_log: Any, audit_type: str) -> None:
         """
         Encrypt and persist an audit log entry.
 
@@ -134,7 +136,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
         with open(out_file_path, "wt", encoding="utf-8") as f:
             f.write(str(encrypted_data))
 
-    def __verify(self):
+    def __verify(self) -> None:
         """
         Perform internal sanity checks during initialisation.
 
@@ -145,7 +147,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
         self.__check_key_exists()
         self.__check_write_permission()
 
-    def __check_key_exists(self):
+    def __check_key_exists(self) -> None:
         """
         Ensure that the GPG public key file specified by
         ``AUDITOR_PUB_KEY_FILE`` is present on the filesystem.
@@ -161,7 +163,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
             )
 
     @staticmethod
-    def __check_write_permission():
+    def __check_write_permission() -> None:
         """
         Verify that the process can write to ``DEFAULT_AUDITOR_OUT_DIR``.
         Writes a temporary file containing the string ``"llm-router"``,

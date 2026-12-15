@@ -108,7 +108,9 @@ class HttpDispatch:
     behaviour of :meth:`EndpointWithHttpRequestI._return_response_or_rerun`.
     """
 
-    def __init__(self, endpoint: Any, retry_policy: Optional[Type] = None) -> None:
+    def __init__(
+        self, endpoint: Any, retry_policy: Optional[Type[Any]] = None
+    ) -> None:
         """
         Bind the owning endpoint.
 
@@ -155,7 +157,7 @@ class HttpDispatch:
     def _call_for_each_user_msg(self) -> bool:
         return self._endpoint.call_for_each_user_msg
 
-    def _retry_policy(self) -> Type:
+    def _retry_policy(self) -> Type[Any]:
         policy = getattr(self._endpoint, "RetryResponse", None)
         if policy is not None:
             return policy
@@ -169,9 +171,9 @@ class HttpDispatch:
         api_model_provider: Any,
         ep_url: str,
         prompt_str: str,
-        orig_params: dict,
-        params: dict,
-        options: dict,
+        orig_params: Dict[str, Any],
+        params: Dict[str, Any],
+        options: Dict[str, Any],
         reconnect_number: int,
     ) -> Any:
         """

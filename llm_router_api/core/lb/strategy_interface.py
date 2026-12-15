@@ -25,10 +25,10 @@ class ChooseProviderStrategyI(ABC):
         )
         self.logger = logger
 
-    def __str__(self):
+    def __str__(self) -> str:
         return str(self.__class__.__name__)
 
-    def _provider_key(self, provider_cfg: Dict) -> str:
+    def _provider_key(self, provider_cfg: Dict[str, Any]) -> str:
         """
         Return a unique identifier for a provider configuration.
 
@@ -45,9 +45,9 @@ class ChooseProviderStrategyI(ABC):
     def get_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Optional[Dict]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Choose a provider for the given model.
 
@@ -55,7 +55,7 @@ class ChooseProviderStrategyI(ABC):
         ----------
         model_name: str
             Name of the model for which a provider is required.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             List of provider configuration dictionaries.
         options: Dict[str, Any], default: None
             Options passed to the chosen provider.
@@ -70,7 +70,7 @@ class ChooseProviderStrategyI(ABC):
     def has_available_provider(
         self,
         model_name: str,
-        providers: List[Dict],
+        providers: List[Dict[str, Any]],
     ) -> Optional[bool]:
         """
         Report whether the strategy can tell if *model_name* is servable right now.
@@ -83,7 +83,7 @@ class ChooseProviderStrategyI(ABC):
         ----------
         model_name: str
             Name of the model to inspect.
-        providers: List[Dict]
+        providers: List[Dict[str, Any]]
             Configured providers of the model.
 
         Returns
@@ -101,7 +101,7 @@ class ChooseProviderStrategyI(ABC):
     def put_provider(
         self,
         model_name: str,
-        provider: Dict,
+        provider: Dict[str, Any],
         options: Optional[Dict[str, Any]] = None,
     ) -> None:
         """
