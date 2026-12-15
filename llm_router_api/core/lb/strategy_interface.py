@@ -23,7 +23,13 @@ class ChooseProviderStrategyI(ABC):
         self._api_model_config = ApiModelConfig(
             models_config_path=models_config_path
         )
-        self.logger = logger
+        # The strategies log unguarded, so a missing logger falls back to the
+        # package logger rather than staying None.
+        self.logger = (
+            logger
+            if logger is not None
+            else logging.getLogger("llm_router_api.core.lb")
+        )
 
     def __str__(self) -> str:
         return str(self.__class__.__name__)
@@ -36,7 +42,7 @@ class ChooseProviderStrategyI(ABC):
         provider (e.g., its name or endpoint).  Subclasses may rely on
         this key for caching the per ‑ provider state.
         """
-        _pk = provider_cfg.get("id") or provider_cfg.get("api_host", "unknown")
+        _pk: str = provider_cfg.get("id") or provider_cfg.get("api_host", "unknown")
         for ch in self.REPLACE_PROVIDER_KEY:
             _pk = _pk.replace(ch, "_")
         return _pk

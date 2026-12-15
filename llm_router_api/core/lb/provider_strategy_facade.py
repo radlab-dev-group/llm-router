@@ -18,7 +18,7 @@ If an invalid ``strategy_name`` is supplied, a :class:`RuntimeError` is
 raised during initialisation.
 """
 
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from rdl_ml_utils.utils.logger import prepare_logger
 
@@ -237,14 +237,14 @@ class ProviderStrategyFacade:
             params = {}
         if "redis_client" in params and self._redis_client is not None:
             kwargs["redis_client"] = self._redis_client
-        return _cls(**kwargs)
+        return cast(ChooseProviderStrategyI, _cls(**kwargs))
 
     def get_provider(
         self,
         model_name: str,
         providers: List[Dict[str, Any]],
         options: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
+    ) -> Optional[Dict[str, Any]]:
         """
         Choose a provider for *model_name* from
         *providers* using the configured strategy.
