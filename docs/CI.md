@@ -114,9 +114,8 @@ distinguishes "tool reported N findings" from "tool did not run".
 
 Counts exclude tests (`--exclude tests` / `--ignore=tests`) and use the repo's
 own configuration: `mypy.ini` (strict), `.pylintrc`, and `[tool.bandit]` in
-`pyproject.toml` — the gate passes `-c pyproject.toml` explicitly, because
-bandit does not pick that up on its own. The legacy `.bandit` file holds the
-same `skips` list but is not what the gate reads.
+`pyproject.toml` — the gate (and `check-dev.sh`) pass `-c pyproject.toml`
+explicitly, because bandit does not read that section on its own.
 
 ## Reproducing locally
 

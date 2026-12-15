@@ -20,9 +20,9 @@ mypy ./llm_router_api --exclude=tests
 mypy ./llm_router_cli --exclude=tests
 mypy ./llm_router_lib --exclude=tests
 
-bandit -r llm_router_api --exclude llm_router_api/tests
-bandit -r llm_router_cli --exclude llm_router_cli/tests
-bandit -r llm_router_lib --exclude llm_router_lib/tests
+bandit -r llm_router_api --exclude llm_router_api/tests -c pyproject.toml
+bandit -r llm_router_cli --exclude llm_router_cli/tests -c pyproject.toml
+bandit -r llm_router_lib --exclude llm_router_lib/tests -c pyproject.toml
 
 
 # One process for all three suites, with coverage: this is the exact command CI

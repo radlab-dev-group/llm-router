@@ -9,7 +9,7 @@ they talk to a running router, so they are not part of ``llm_router_lib/tests``.
 import abc
 import json
 
-from typing import Any, Callable, Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING
 
 from llm_router_lib import LLMRouterClient
 

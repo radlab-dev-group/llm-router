@@ -252,7 +252,8 @@ class FirstAvailableOptimNWorkersStrategy(FirstAvailableOptimStrategy):
         ``ZCARD`` is the provider's busy count directly and an empty set is
         dropped by Redis without any cleanup of ours.
         """
-        return f"{self._get_redis_key(model_name)}:in_use:{self._provider_key(provider)}"
+        key = self._get_redis_key(model_name)
+        return f"{key}:in_use:{self._provider_key(provider)}"
 
     def _busy_count(self, model_name: str, provider: Dict) -> int:
         """
