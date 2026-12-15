@@ -28,6 +28,9 @@ from llm_router_api.core.stream_handler import (  # noqa: E402
     _raise_for_status,
     _request_error_message,
 )
+from llm_router_api.tests.test_bedrock_api_type import (  # noqa: E402
+    _frame_with_crc,
+)
 
 
 def _model(model_path: str = "", name: str = "m-1"):
@@ -1248,3 +1251,660 @@ class TestStreamOpenAitoAnthropic:
         assert out == [b"pass-1"]
         assert patch.post.call_args.kwargs["json"] == {"s": 1}
         ep.unset_model.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# The remaining edges: the error helpers' own failure paths, the tap-less
+# relay, every conversion generator's mid-stream cut, the whole Bedrock
+# event-stream path and the Ollama parser's branch soup.
+# ---------------------------------------------------------------------------
+class _DyingStreamResp:
+    """A streaming response whose body dies after the first read."""
+
+    status_code = 200
+    reason = "OK"
+    url = "http://test.local/api"
+    text = ""
+
+    def __init__(self, lines=None, chunks=None):
+        self._lines = list(lines or [])
+        self._chunks = list(chunks or [])
+
+    def iter_lines(self, decode_unicode=False):
+        yield from self._lines
+        raise requests.ConnectionError("connection lost mid-stream")
+
+    def iter_content(self, chunk_size=None):
+        yield from self._chunks
+        raise requests.ConnectionError("connection lost mid-stream")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _bedrock_provider(**overrides):
+    fields = {
+        "id": "bedrock-1",
+        "name": "aws/claude",
+        "api_host": "https://bedrock-runtime.local",
+        "api_type": "bedrock",
+        "api_token": "bk",
+        "input_size": 200000,
+        "model_path": "anthropic.claude-3-5-sonnet",
+        "provider_options": {"region": "eu-central-1"},
+    }
+    fields.update(overrides)
+    return SimpleNamespace(**fields)
+
+
+def _data_chunks(out):
+    return [json.loads(x[5:].decode()) for x in out if x.startswith(b"data: {")]
+
+
+class TestErrorHelperEdges:
+    def test_request_error_message_exploding_text(self):
+        class _Exploding:
+            @property
+            def text(self):
+                raise ValueError("text exploded")
+
+        exc = ValueError("base")
+        exc.response = _Exploding()
+        assert _request_error_message(exc) == "base"
+
+    def test_raise_for_status_exploding_text(self):
+        class _Exploding:
+            status_code = 400
+            reason = "Bad"
+            url = "http://test.local/api"
+
+            @property
+            def text(self):
+                raise ValueError("text exploded")
+
+        with pytest.raises(ProviderStreamError) as ei:
+            _raise_for_status(_Exploding())
+        assert ei.value.status_code == 400
+        assert ei.value.provider_body == ""
+
+    def test_log_request_error_exploding_status(self):
+        logged = []
+
+        class _Logger:
+            def error(self, fmt, *args):
+                logged.append((fmt, args))
+
+        class _ExplodingResponse:
+            @property
+            def status_code(self):
+                raise ValueError("status exploded")
+
+        exc = ValueError("base")
+        exc.response = _ExplodingResponse()
+        ep = _endpoint()
+        ep.logger = _Logger()
+        StreamHandler._log_request_error(ep, exc)
+        # the status probe blew up: the plain (non-HTTP) message is used
+        assert logged and logged[0][0] == "Provider request failed: %s"
+
+
+class TestStreamAnthropicToOpenAIEdges:
+    def test_no_provider_relays_tapless_lines(self, monkeypatch):
+        lines = [
+            b"event: content_block_delta",
+            b"",
+            (
+                b'data: {"type": "content_block_delta",'
+                b' "delta": {"type": "text_delta", "text": "hi"}}'
+            ),
+            b"data: [DONE]",
+        ]
+        _ReqPatch(monkeypatch, response=_FakeResp(lines=lines))
+        headers = {}
+        out = _consume(
+            StreamHandler().stream_anthropic_to_openai(
+                "http://u", {}, "POST", headers, None, _endpoint(), None
+            )
+        )
+        assert headers["Accept"] == "text/event-stream"
+        assert b"data: [DONE]\n\n" in out
+        content = _data_chunks(out)
+        assert content[0]["choices"][0]["delta"]["content"] == "hi"
+
+    def test_request_failure_is_pre_content(self, monkeypatch):
+        _ReqPatch(monkeypatch, side_effect=requests.ConnectionError("down"))
+        with pytest.raises(ProviderStreamError):
+            _consume(
+                StreamHandler().stream_anthropic_to_openai(
+                    "http://u", {}, "POST", {}, None, _endpoint(), _model()
+                )
+            )
+
+    def test_blank_and_broken_lines_are_skipped(self, monkeypatch):
+        lines = [
+            b"",
+            b"data: not-json",
+            (
+                b'data: {"type": "content_block_delta",'
+                b' "delta": {"type": "text_delta", "text": "x"}}'
+            ),
+        ]
+        _ReqPatch(monkeypatch, response=_FakeResp(lines=lines))
+        out = _consume(
+            StreamHandler().stream_anthropic_to_openai(
+                "http://u", {}, "POST", {}, None, _endpoint(), _model()
+            )
+        )
+        content = _data_chunks(out)
+        assert content[0]["choices"][0]["delta"]["content"] == "x"
+
+    def test_midstream_failure_becomes_error_chunk(self, monkeypatch):
+        resp = _DyingStreamResp(
+            lines=[
+                (
+                    b'data: {"type": "content_block_delta",'
+                    b' "delta": {"type": "text_delta", "text": "x"}}'
+                )
+            ]
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_anthropic_to_openai(
+                "http://u", {}, "POST", {}, None, ep, _model()
+            )
+        )
+        assert len(out) == 2
+        assert json.loads(out[-1][5:].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+
+class TestStreamVertexToOpenAIEdges:
+    def test_force_text_branch(self, monkeypatch):
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_vertex_to_openai(
+                "http://u",
+                {},
+                "POST",
+                {},
+                None,
+                ep,
+                _model("mp", "nm"),
+                force_text="forced",
+            )
+        )
+        parsed = json.loads(out[0][5:].decode())
+        assert parsed["choices"][0]["delta"]["content"] == "forced"
+        assert out[-1] == b"data: [DONE]\n\n"
+        ep.unset_model.assert_called_once()
+
+    def test_blank_non_data_and_broken_lines(self, monkeypatch):
+        lines = [
+            b"",
+            b"event: message",
+            b"data: not-json",
+            b'data: {"candidates": [{"content": {"parts": [{"text": "he"}]}}]}',
+            b"data: [DONE]",
+        ]
+        _ReqPatch(monkeypatch, response=_FakeResp(lines=lines))
+        out = _consume(
+            StreamHandler().stream_vertex_to_openai(
+                "http://u", {}, "POST", {}, None, _endpoint(), _model("mp", "nm")
+            )
+        )
+        chunks = _data_chunks(out)
+        assert chunks[0]["choices"][0]["delta"]["content"] == "he"
+        # no finishReason in the stream: the native [DONE] is relayed in
+        # the loop, then the post-loop flush closes the stream
+        assert chunks[-1]["choices"][0]["finish_reason"] == "stop"
+        assert out[-2] == b"data: [DONE]\n\n"
+
+
+class TestStreamBedrockToOpenAI:
+    def test_full_stream_conversion(self, monkeypatch):
+        frames = b"".join(
+            [
+                _frame_with_crc(
+                    "contentBlockDelta",
+                    {"contentBlockIndex": 0, "delta": {"text": "Hel"}},
+                ),
+                _frame_with_crc(
+                    "contentBlockDelta",
+                    {"contentBlockIndex": 0, "delta": {"text": "lo"}},
+                ),
+                _frame_with_crc("messageStop", {"stopReason": "end_turn"}),
+                _frame_with_crc(
+                    "metadata",
+                    {
+                        "usage": {
+                            "inputTokens": 3,
+                            "outputTokens": 4,
+                            "totalTokens": 7,
+                        }
+                    },
+                ),
+            ]
+        )
+        patch = _ReqPatch(monkeypatch, response=_FakeResp(content=[frames]))
+        ep = _endpoint()
+        headers = {"Authorization": "Bearer bk"}
+        out = _consume(
+            StreamHandler().stream_bedrock_to_openai(
+                "http://u",
+                {"m": 1},
+                "POST",
+                headers,
+                None,
+                ep,
+                _bedrock_provider(),
+            )
+        )
+        kwargs = patch.request.call_args.kwargs
+        # the body is serialised once and signed as data, never json=
+        assert (
+            kwargs["data"]
+            == json.dumps({"m": 1}, sort_keys=True, separators=(",", ":")).encode()
+        )
+        assert kwargs["stream"] is True
+        assert kwargs["headers"]["Content-Type"] == "application/json"
+        assert kwargs["headers"]["Accept"] == "application/vnd.amazon.eventstream"
+        chunks = _data_chunks(out)
+        assert chunks[0]["choices"][0]["delta"] == {
+            "role": "assistant",
+            "content": "Hel",
+        }
+        assert chunks[1]["choices"][0]["delta"] == {"content": "lo"}
+        final = chunks[2]
+        assert final["choices"][0]["finish_reason"] == "stop"
+        assert final["usage"]["prompt_tokens"] == 3
+        assert final["usage"]["completion_tokens"] == 4
+        assert len(chunks) == 3
+        assert out[-1] == b"data: [DONE]\n\n"
+        ep.unset_model.assert_called_once()
+
+    def test_force_text_branch(self, monkeypatch):
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_bedrock_to_openai(
+                "http://u",
+                {},
+                "POST",
+                {},
+                None,
+                ep,
+                _bedrock_provider(),
+                force_text="f",
+            )
+        )
+        assert (
+            json.loads(out[0][5:].decode())["choices"][0]["delta"]["content"] == "f"
+        )
+        assert out[-1] == b"data: [DONE]\n\n"
+        ep.unset_model.assert_called_once()
+
+    def test_provider_none_defaults_to_bedrock(self, monkeypatch):
+        frames = _frame_with_crc("contentBlockDelta", {"delta": {"text": "x"}})
+        _ReqPatch(monkeypatch, response=_FakeResp(content=[frames]))
+        sign = mock.Mock(return_value={})
+        monkeypatch.setattr(
+            sh.ApiTypesDispatcher,
+            "sign_request",
+            classmethod(lambda cls, *a, **k: sign(*a, **k)),
+        )
+        out = _consume(
+            StreamHandler().stream_bedrock_to_openai(
+                "http://u", {}, "POST", {}, None, _endpoint(), None
+            )
+        )
+        assert sign.call_args.args[0] == "bedrock"
+        chunks = _data_chunks(out)
+        assert chunks[0]["model"] == ""
+
+    def test_bad_crc_becomes_stream_error(self, monkeypatch):
+        bad = _frame_with_crc(
+            "contentBlockDelta",
+            {"delta": {"text": "x"}},
+            crc_of=lambda rest, end: 0xABCDEF01,
+        )
+        _ReqPatch(monkeypatch, response=_FakeResp(content=[bad]))
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_bedrock_to_openai(
+                "http://u", {}, "POST", {}, None, ep, _bedrock_provider()
+            )
+        )
+        # the client already got the frame read attempt: an error chunk,
+        # no flush and no [DONE]
+        assert len(out) == 1
+        assert json.loads(out[0][5:].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+    def test_request_failure_is_pre_content(self, monkeypatch):
+        _ReqPatch(monkeypatch, side_effect=requests.ConnectionError("down"))
+        with pytest.raises(ProviderStreamError):
+            _consume(
+                StreamHandler().stream_bedrock_to_openai(
+                    "http://u",
+                    {},
+                    "POST",
+                    {},
+                    None,
+                    _endpoint(),
+                    _bedrock_provider(),
+                )
+            )
+
+    def test_5xx_is_pre_content(self, monkeypatch):
+        _ReqPatch(monkeypatch, response=_FakeResp(status_code=500, text="boom"))
+        with pytest.raises(ProviderStreamError):
+            _consume(
+                StreamHandler().stream_bedrock_to_openai(
+                    "http://u",
+                    {},
+                    "POST",
+                    {},
+                    None,
+                    _endpoint(),
+                    _bedrock_provider(),
+                )
+            )
+
+    def test_midstream_cut_becomes_error_chunk(self, monkeypatch):
+        frames = _frame_with_crc("contentBlockDelta", {"delta": {"text": "x"}})
+        resp = _DyingStreamResp(chunks=[frames])
+        _ReqPatch(monkeypatch, response=resp)
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_bedrock_to_openai(
+                "http://u", {}, "POST", {}, None, ep, _bedrock_provider()
+            )
+        )
+        assert len(out) == 2
+        assert json.loads(out[-1][5:].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+
+class TestStreamOpenAItoOllamaError:
+    def test_midstream_failure_becomes_error_line(self, monkeypatch):
+        resp = _DyingStreamResp(
+            lines=[b'data: {"choices": [{"delta": {"content": "h"}}]}']
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_openai_to_ollama(
+                "http://u", {}, "POST", {}, None, ep, _model()
+            )
+        )
+        first = json.loads(out[0].decode())
+        assert first["message"]["content"] == "h"
+        # the NDJSON error line carries no SSE framing
+        assert not out[-1].startswith(b"data:")
+        assert json.loads(out[-1].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+
+class TestStreamOllamatoOpenAIEdges:
+    def test_force_text_is_eager(self, monkeypatch):
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_ollama_to_openai(
+                "http://u",
+                {},
+                "POST",
+                {},
+                None,
+                ep,
+                _model("mp", "nm"),
+                force_text="forced",
+            )
+        )
+        parsed = json.loads(out[0][5:].decode())
+        assert parsed["choices"][0]["delta"]["content"] == "forced"
+        assert out[-1] == b"data: [DONE]\n\n"
+        ep.unset_model.assert_called_once()
+
+    def test_blank_line_skipped(self, monkeypatch):
+        resp = _FakeResp(
+            lines=[b"", json.dumps({"message": {"content": "h"}}).encode()]
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        out = _consume(
+            StreamHandler().stream_ollama_to_openai(
+                "http://u", {}, "POST", {}, None, _endpoint(), _model()
+            )
+        )
+        first = json.loads(out[0][5:].decode())
+        assert first["choices"][0]["delta"]["content"] == "h"
+
+    def test_midstream_failure_becomes_error_chunk(self, monkeypatch):
+        resp = _DyingStreamResp(
+            lines=[json.dumps({"message": {"content": "h"}}).encode()]
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_ollama_to_openai(
+                "http://u", {}, "POST", {}, None, ep, _model()
+            )
+        )
+        assert len(out) == 2
+        assert json.loads(out[-1][5:].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+
+class TestStreamOpenAItoLMStudioEdges:
+    def test_string_delta_normalised(self, monkeypatch):
+        resp = _FakeResp(lines=[b'data: {"choices": [{"delta": "oops"}]}'])
+        _ReqPatch(monkeypatch, response=resp)
+        out = _consume(
+            StreamHandler().stream_openai_to_lmstudio(
+                "http://u", {}, "POST", {}, None, _endpoint(), _model("mp", "nm")
+            )
+        )
+        chunk = json.loads(out[0][5:].decode())
+        # a non-dict delta collapses to {} and then earns the role
+        assert chunk["choices"][0]["delta"] == {"role": "assistant"}
+
+    def test_blank_line_skipped(self, monkeypatch):
+        resp = _FakeResp(
+            lines=[
+                b"",
+                b'data: {"choices": [{"delta": {"content": "x"}}]}',
+            ]
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        out = _consume(
+            StreamHandler().stream_openai_to_lmstudio(
+                "http://u", {}, "POST", {}, None, _endpoint(), _model()
+            )
+        )
+        chunk = json.loads(out[0][5:].decode())
+        assert chunk["choices"][0]["delta"]["content"] == "x"
+
+    def test_midstream_failure_becomes_error_chunk(self, monkeypatch):
+        resp = _DyingStreamResp(
+            lines=[b'data: {"choices": [{"delta": {"content": "x"}}]}']
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_openai_to_lmstudio(
+                "http://u", {}, "POST", {}, None, ep, _model()
+            )
+        )
+        assert len(out) == 2
+        assert json.loads(out[-1][5:].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+
+class TestStreamOllamaToLMStudioEdges:
+    def test_blank_line_skipped(self, monkeypatch):
+        resp = _FakeResp(
+            lines=[b"", json.dumps({"message": {"content": "x"}}).encode()]
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        out = _consume(
+            StreamHandler().stream_ollama_to_lmstudio(
+                "http://u", {}, "POST", {}, None, _endpoint(), _model()
+            )
+        )
+        chunk = json.loads(out[0][5:].decode())
+        assert chunk["choices"][0]["delta"]["content"] == "x"
+
+    def test_midstream_failure_becomes_error_chunk(self, monkeypatch):
+        resp = _DyingStreamResp(
+            lines=[json.dumps({"message": {"content": "x"}}).encode()]
+        )
+        _ReqPatch(monkeypatch, response=resp)
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_ollama_to_lmstudio(
+                "http://u", {}, "POST", {}, None, ep, _model()
+            )
+        )
+        assert len(out) == 2
+        assert json.loads(out[-1][5:].decode())["error"]
+        ep.unset_model.assert_called_once()
+
+
+class TestParseOllamaStreamEdges:
+    def test_every_branch(self):
+        lines = [
+            b"",  # blank: skipped
+            b"\xff\xfe",  # undecodable: skipped
+            b'data: {"usage": {"prompt_tokens": 5, "completion_tokens": 2}}',
+            b'data: {"choices": [{"delta": "strdelta"}]}',
+            b"garbage",
+            b'{"usage": {"prompt_tokens": 1}}',
+            b'{"choices": [{"delta": {"content": "nd"}}]}',
+            b'{"choices": [{"delta": "ndstr"}]}',
+            b'{"choices": [{"delta": {"content": "fin"},'
+            b' "finish_reason": "stop"}]}',
+            b"data: [DONE]",  # already done: skipped
+        ]
+        out = list(
+            StreamHandler()._parse_ollama_stream(
+                _FakeResp(lines=lines), _model("mp", "nm")
+            )
+        )
+        assert json.loads(out[0].decode())["message"]["content"] == "strdelta"
+        assert out[1] == b"garbage\n"
+        # the bare usage event has no choices and no done: echoed verbatim
+        assert json.loads(out[2].decode()) == {"usage": {"prompt_tokens": 1}}
+        assert json.loads(out[3].decode())["message"]["content"] == "nd"
+        assert json.loads(out[4].decode())["message"]["content"] == "ndstr"
+        assert json.loads(out[5].decode())["message"]["content"] == "fin"
+        done = json.loads(out[6].decode())
+        assert done["done"] is True
+        assert done["prompt_eval_count"] == 1
+        assert len(out) == 7
+
+
+class TestStreamLMStudioForceText:
+    def test_force_text_branch(self, monkeypatch):
+        ep = _endpoint()
+        out = _consume(
+            StreamHandler().stream_lmstudio(
+                "http://u",
+                {},
+                "POST",
+                {},
+                None,
+                ep,
+                _model("mp", "nm"),
+                force_text="forced",
+            )
+        )
+        chunks = _data_chunks(out)
+        assert chunks[0]["choices"][0]["delta"] == {
+            "role": "assistant",
+            "content": "forced",
+        }
+        assert chunks[1]["choices"][0]["finish_reason"] == "stop"
+        assert out[-1] == b"data: [DONE]\n\n"
+        ep.unset_model.assert_called_once()
+
+
+class TestStreamBedrockInbandFinish:
+    def test_inband_finish_reason_skips_the_flush(self, monkeypatch):
+        frames = _frame_with_crc("contentBlockDelta", {"delta": {"text": "x"}})
+        _ReqPatch(monkeypatch, response=_FakeResp(content=[frames]))
+
+        class _FinishyFromBedrock:
+            @staticmethod
+            def new_stream_ctx(model=""):
+                return {}
+
+            @staticmethod
+            def convert_event(event_type, event, ctx):
+                # a converter that ends the stream in-band
+                return {
+                    "id": "chatcmpl-x",
+                    "object": "chat.completion.chunk",
+                    "created": 0,
+                    "model": "m",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {"content": "x"},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                }
+
+            @staticmethod
+            def flush(ctx):
+                raise AssertionError(
+                    "flush must not run when finish went out in-band"
+                )
+
+        monkeypatch.setattr(sh.BedrockConverters, "FromBedrock", _FinishyFromBedrock)
+        out = _consume(
+            StreamHandler().stream_bedrock_to_openai(
+                "http://u",
+                {},
+                "POST",
+                {},
+                None,
+                _endpoint(),
+                _bedrock_provider(),
+            )
+        )
+        assert len(out) == 2
+        assert out[-1] == b"data: [DONE]\n\n"
+
+
+class TestResolveStreamTypeEdges:
+    def test_lmstudio_provider_to_openai_endpoint(self):
+        result = StreamHandler.resolve_stream_type(
+            ["openai"], SimpleNamespace(api_type="lmstudio")
+        )
+        assert result == StreamConversion.OPENAI
+
+    def test_anthropic_endpoint_with_openai_provider_passthroughs(self):
+        # "anthropic" is itself OpenAI-compatible, so the passthrough arm
+        # wins and the stream is relayed untouched
+        result = StreamHandler.resolve_stream_type(
+            ["anthropic"], SimpleNamespace(api_type="openai")
+        )
+        assert result == StreamConversion.OPENAI
+
+    def test_anthropic_conversion_when_not_compatible(self, monkeypatch):
+        # with anthropic out of the compatibility list the dedicated
+        # conversion arm is the only one left standing
+        monkeypatch.setattr(sh, "OPENAI_COMPATIBLE_PROVIDERS", ["openai"])
+        result = StreamHandler.resolve_stream_type(
+            ["anthropic"], SimpleNamespace(api_type="openai")
+        )
+        assert result == StreamConversion.OPENAI_TO_ANTHROPIC
+
+    def test_bedrock_provider_to_openai_endpoint(self):
+        result = StreamHandler.resolve_stream_type(
+            ["openai"], SimpleNamespace(api_type="bedrock")
+        )
+        assert result == StreamConversion.BEDROCK_TO_OPENAI
