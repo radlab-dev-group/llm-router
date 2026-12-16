@@ -18,6 +18,7 @@ Typical workflow
    ``logs/auditor/<audit_type>__<timestamp>.audit``.
 """
 
+import codecs
 import uuid
 import json
 import gnupg
@@ -73,6 +74,13 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
         self._import_result: Any = None
         self._gpg = gnupg.GPG(homedir=str(self.AUDITOR_PUB_KEY_DIR))
         self._gpg.encoding = "utf-8"
+
+        # python-gnupg (issue #49) re-registers the "strict" codec error
+        # handler as the lossy codecs.replace_errors inside GPG.__init__ —
+        # a process-global side effect that would silently turn every
+        # strict decode (e.g. the stream parser's undecodable-line guard)
+        # into a replacement. Put the built-in strict handler back.
+        codecs.register_error("strict", codecs.strict_errors)
 
         self.__verify()
 

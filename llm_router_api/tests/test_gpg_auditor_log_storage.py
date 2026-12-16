@@ -107,3 +107,28 @@ class TestEncryptSuccessWritesRecord:
         _, kwargs = storage._gpg.encrypt.call_args
         assert kwargs["always_trust"] is True
         assert kwargs["armor"] is True
+
+
+class TestStrictDecodeHandlerRestored:
+    """The real ``__init__`` must leave the process's strict decode intact.
+
+    python-gnupg (issue #49) swaps the global "strict" codec error handler
+    for the lossy ``replace_errors`` inside ``GPG.__init__``. Without the
+    restore in the storage init, every ``.decode("utf-8")`` in the process
+    silently replaces bad bytes instead of raising — which quietly kills
+    the stream parser's undecodable-line guard once any audit flag is on.
+    """
+
+    def test_real_init_imports_the_key_and_restores_strict(self):
+        # the raw GPG() itself is the contaminator: prove it first, so the
+        # restore assertion below is meaningful regardless of run order
+        import gnupg
+
+        gnupg.GPG(homedir=str(GPGAuditorLogStorage.AUDITOR_PUB_KEY_DIR))
+
+        storage = GPGAuditorLogStorage()
+        assert storage._import_result.counts["count"] >= 1
+
+        # the built-in strict handler is back: bad bytes raise again
+        with pytest.raises(UnicodeDecodeError):
+            b"\xff\xfe".decode("utf-8")
