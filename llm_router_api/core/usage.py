@@ -1317,7 +1317,8 @@ class TokenUsageLedger:
             return None
         settled, held = self._settled_and_held(key_id, label)
 
-        if self._redis is not None and not self._redis_broken:
+        redis_ok = self._redis is not None and not self._redis_broken
+        if redis_ok:
             try:
                 allowed, held_after = self._reserve_script()(
                     keys=[
@@ -1328,10 +1329,15 @@ class TokenUsageLedger:
                 )
                 allowed = int(allowed) == 1
                 held = int(held_after or 0)
+                redis_ok = True
             except Exception as exc:  # a down Redis must not block auth
                 logger.debug("[usage] Budget reserve failed: %s", exc)
                 self._redis_broken = True
-        else:
+                redis_ok = False
+        if not redis_ok:
+            # Memory degradation — also the path a *failing script* takes:
+            # without it ``allowed`` would be unbound and the hold would
+            # crash the request instead of degrading.
             allowed = settled + held + amount <= budget
             if allowed:
                 held += amount
