@@ -78,7 +78,7 @@ class GPGAuditorLogStorage(AuditorLogStorageInterface):
 
         with self.AUDITOR_PUB_KEY_FILE.open("r", encoding="utf-8") as f:
             self._import_result = self._gpg.import_keys(f.read())
-            if not self._import_result.count:
+            if not self._import_result.counts.get("count", 0):
                 raise RuntimeError(
                     f"Failed to import public key from {self.AUDITOR_PUB_KEY_FILE}"
                 )
