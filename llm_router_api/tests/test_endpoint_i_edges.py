@@ -8,6 +8,7 @@ timeout 504 and the provider release in ``finally``).
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import time
@@ -485,3 +486,111 @@ class TestRunEPLifecycle:
         assert body["status"] is False
         # blocked before the provider was ever resolved
         handler.get_model_provider.assert_not_called()
+
+
+class TestPreparePayloadBase:
+    def test_base_prepare_payload_is_not_implemented(self):
+        ep = _DummyEndpoint()
+        with pytest.raises(NotImplementedError):
+            EndpointI.prepare_payload(ep, params={})
+
+
+class TestReturnResponseNotOkStatuses:
+    def test_http_error_style_body_carries_its_status(self):
+        """A body with ``response.status_code`` (requests-style) wins."""
+        ep = _DummyEndpoint()
+        body = SimpleNamespace(response=SimpleNamespace(status_code=502))
+        error_body, status = ep.return_response_not_ok(body)
+        assert status == 502
+        assert error_body["error"]["code"] == 502
+
+    def test_exception_with_int_status_is_used(self):
+        """An OpenAI-style ``APIError`` exception maps through its status."""
+        ep = _DummyEndpoint()
+        body = SimpleNamespace(status_code=429)
+        error_body, status = ep.return_response_not_ok(body)
+        assert status == 429
+
+    def test_not_found_text_maps_to_404(self):
+        """The plain-text 'not found' heuristic answers a 404."""
+        ep = _DummyEndpoint()
+        error_body, status = ep.return_response_not_ok(Exception("Model not found"))
+        assert status == 404
+
+
+class TestGetModelProviderEdges:
+    def test_unresolvable_model_name_raises(self):
+        ep = _DummyEndpoint(model_handler=_handler())
+        with mock.patch.object(
+            ep, "_model_name_from_params_or_model", return_value=None
+        ):
+            with pytest.raises(ValueError, match="model_name cannot be None"):
+                ep.get_model_provider(params={"model": "m1"})
+
+
+class TestUnsetModelEdges:
+    def test_none_provider_is_a_noop(self):
+        ep = _DummyEndpoint(model_handler=_handler())
+        assert ep.unset_model(None, {}) is None
+
+    def test_fake_provider_is_never_released(self):
+        """A guardrail-blocked ``fake=True`` provider was never locked."""
+        handler = _handler()
+        ep = _DummyEndpoint(model_handler=handler)
+        ep.unset_model(SimpleNamespace(name="m1", fake=True), {"model": "m1"})
+        handler.put_model_provider.assert_not_called()
+
+
+_MISSING = object()
+
+
+def _reload_with_flag(monkeypatch, constants_mod, action):
+    """
+    Reload :mod:`ep_mod` with the Prometheus flag on, run *action*, then put
+    the module back exactly as it was.
+
+    The restore is a state snapshot, not just a second reload: a reload
+    re-executes the module and redefines every class, so the concrete
+    endpoint classes (imported elsewhere, still bound to the original base
+    classes) would end up orphaned on a stale chain and the endpoint
+    auto-loader would no longer discover them.
+    """
+    saved_state = dict(vars(ep_mod))
+    monkeypatch.setattr(constants_mod, "USE_PROMETHEUS", True)
+    try:
+        importlib.reload(ep_mod)
+        action()
+    finally:
+        importlib.reload(ep_mod)
+        vars(ep_mod).update(saved_state)
+
+
+class TestPrometheusImportEdges:
+    def test_reload_with_prometheus_enabled(self, monkeypatch):
+        """With the flag on and the metrics module importable, the import runs."""
+        import llm_router_api.base.constants as constants_mod
+
+        def _action():
+            assert ep_mod._RouterMetrics is not None
+
+        _reload_with_flag(monkeypatch, constants_mod, _action)
+
+    def test_reload_with_metrics_import_blocked(self, monkeypatch):
+        """A blocked ``router_metrics`` import degrades to ``_RouterMetrics = None``."""
+        import sys
+
+        import llm_router_api.base.constants as constants_mod
+
+        saved = sys.modules.get("llm_router_api.core.router_metrics", _MISSING)
+        sys.modules["llm_router_api.core.router_metrics"] = None
+        try:
+
+            def _action():
+                assert ep_mod._RouterMetrics is None
+
+            _reload_with_flag(monkeypatch, constants_mod, _action)
+        finally:
+            if saved is _MISSING:
+                sys.modules.pop("llm_router_api.core.router_metrics", None)
+            else:
+                sys.modules["llm_router_api.core.router_metrics"] = saved

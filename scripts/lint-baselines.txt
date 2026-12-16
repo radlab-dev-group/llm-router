@@ -55,4 +55,4 @@ MYPY_llm_router_lib=0
 PYLINT_llm_router_api=0
 PYLINT_llm_router_cli=0
 PYLINT_llm_router_lib=0
-COVERAGE_TOTAL=87
+COVERAGE_TOTAL=98

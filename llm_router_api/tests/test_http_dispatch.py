@@ -605,3 +605,136 @@ class TestRetryResponseAlias:
         assert issubclass(
             EndpointWithHttpRequestI.RetryResponse, http_dispatch.RetryPolicy
         )
+
+
+class TestRetryPolicyFallback:
+    def test_default_retry_policy_used_when_endpoint_has_no_alias(self):
+        """No ``RetryResponse`` on the endpoint and no default → the stock policy."""
+        ep = _make_ep()
+        ep.RetryResponse = None
+        ep._http_dispatch._default_retry_policy = None
+        assert ep._http_dispatch._retry_policy() is http_dispatch.RetryPolicy
+
+
+class TestConnectionErrorMetrics:
+    def test_exhausted_connection_error_records_metrics_and_not_ok(self):
+        """Transport failure at exhaustion → latency/error/exhausted metrics, NOT_OK."""
+        ep = _make_ep()
+        ep._http_executor.call_http_request.side_effect = ConnectionError("refused")
+        rm = mock.Mock()
+        ep._get_router_metrics = lambda: rm
+        max_attempts = http_dispatch.RetryPolicy.MAX_RECONNECTIONS
+        out = ep._return_response_or_rerun(
+            _provider(), "u", "p", {"o": 1}, {"a": 2}, {}, max_attempts
+        )
+        assert out[0] == "NOT_OK"
+        assert rm.record_provider_latency.call_count == 1
+        assert (
+            rm.record_provider_error.call_args.kwargs["error_code"]
+            == "connection_error"
+        )
+        assert (
+            rm.record_retry_exhausted.call_args.kwargs["last_error_code"]
+            == "connection_error"
+        )
+
+    def test_broken_metrics_recorder_never_breaks_the_request(self):
+        """A raising metrics recorder must not turn the error path into a crash."""
+        ep = _make_ep()
+        ep._http_executor.call_http_request.side_effect = ConnectionError("refused")
+        rm = mock.Mock()
+        rm.record_provider_latency.side_effect = RuntimeError("metrics down")
+        ep._get_router_metrics = lambda: rm
+        max_attempts = http_dispatch.RetryPolicy.MAX_RECONNECTIONS
+        out = ep._return_response_or_rerun(
+            _provider(), "u", "p", {"o": 1}, {"a": 2}, {}, max_attempts
+        )
+        assert out[0] == "NOT_OK"
+
+
+class TestRetryableStatus:
+    def test_success_status_is_not_retryable(self):
+        ep = _make_ep()
+        assert ep._http_dispatch._is_retryable_status(200) is False
+
+
+class TestFailoverDeadline:
+    def test_exhausted_deadline_blocks_failover(self, monkeypatch):
+        ep = _make_ep()
+        monkeypatch.setattr(
+            http_dispatch.request_context,
+            "request_deadline_exceeded",
+            lambda seconds: True,
+        )
+        assert ep._http_dispatch._can_failover(_provider(), {}, 0) is False
+
+    def test_within_deadline_without_handler_keeps_failover(self, monkeypatch):
+        ep = _make_ep()
+        monkeypatch.setattr(
+            http_dispatch.request_context,
+            "request_deadline_exceeded",
+            lambda seconds: False,
+        )
+        assert ep._http_dispatch._can_failover(_provider(), {}, 0) is True
+
+
+class TestUsageTokenRecording:
+    def test_response_without_usage_records_nothing(self):
+        ep = _make_ep()
+        rm = mock.Mock()
+        ep._http_dispatch._record_usage_tokens(rm, _provider(), {"ok": 1})
+        assert rm.method_calls == []
+
+
+class TestProviderErrorLogging:
+    def test_extract_failure_falls_back_to_unavailable(self, caplog):
+        """A raising extractor must degrade to the generic 'unavailable' message."""
+        ep = _make_ep()
+        dispatch = ep._http_dispatch
+        with mock.patch.object(
+            dispatch, "_extract_provider_error_message", side_effect=Exception("x")
+        ):
+            with caplog.at_level("ERROR"):
+                dispatch._log_provider_error(_Resp(500), 500, _provider())
+        assert "unavailable" in caplog.text
+
+
+class TestExtractProviderErrorMessage:
+    def test_plain_message_field_is_used(self):
+        """``{"message": ...}`` without an ``error`` envelope still yields the text."""
+        resp = _Resp(500, body={"message": "m"})
+        msg = http_dispatch.HttpDispatch._extract_provider_error_message(resp, 500)
+        assert msg == "m"
+
+    def test_raw_text_is_prefixed_with_status(self):
+        """No JSON shape and non-empty text → ``Provider error (HTTP x): text``."""
+
+        class _TextResp:
+            status_code = 500
+            text = "boom"
+
+            def json(self):
+                return {}
+
+        msg = http_dispatch.HttpDispatch._extract_provider_error_message(
+            _TextResp(), 500
+        )
+        assert msg == "Provider error (HTTP 500): boom"
+
+    def test_unreadable_text_falls_back_to_generic(self):
+        """A raising ``text`` property must not break the error extraction."""
+
+        class _BadTextResp:
+            status_code = 500
+
+            def json(self):
+                return {}
+
+            @property
+            def text(self):
+                raise ValueError("no text")
+
+        msg = http_dispatch.HttpDispatch._extract_provider_error_message(
+            _BadTextResp(), 500
+        )
+        assert msg == "Provider error (HTTP 500)"
