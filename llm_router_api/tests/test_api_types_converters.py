@@ -18,6 +18,14 @@ from llm_router_api.core.api_types.anthropic import (
     AnthropicConverters,
     AnthropicType,
 )  # noqa: E402
+from llm_router_api.core.api_types.dispatcher import (  # noqa: E402
+    ApiTypesDispatcher,
+)
+from llm_router_api.core.api_types.openai import (  # noqa: E402
+    OpenAIConverters,
+    OpenAIApiType,
+)
+from llm_router_api.core.api_types.types_i import ApiTypesI  # noqa: E402
 from llm_router_api.core.api_types.lmstudio import LMStudioApiType  # noqa: E402
 from llm_router_api.core.api_types.ollama import (  # noqa: E402
     OllamaConverters,
@@ -223,3 +231,124 @@ class TestOllamaEmbeddingConverter:
         assert converted["embeddings"] == []
         assert converted["prompt_eval_count"] == 0
         assert converted["total_tokens"] == 0
+
+
+# ----------------------------------------------------------------------
+# Dispatcher delegation and the ApiTypesI base-class hooks
+# ----------------------------------------------------------------------
+class TestDispatcherEndpointDelegation:
+    def test_endpoint_descriptors_delegate_to_the_impl(self):
+        assert ApiTypesDispatcher.chat_ep("vllm") == "v1/chat/completions"
+        assert ApiTypesDispatcher.responses_ep("vllm") == "v1/responses"
+        assert ApiTypesDispatcher.completions_ep("vllm") == "v1/chat/completions"
+        assert ApiTypesDispatcher.embeddings_ep("vllm") == "v1/embeddings"
+        assert ApiTypesDispatcher.messages_ep("ollama") == "/v1/messages?beta=true"
+
+    def test_sign_request_with_an_unknown_type_returns_headers(self):
+        headers = {"Content-Type": "application/json"}
+        assert (
+            ApiTypesDispatcher.sign_request(
+                "no-such-type", {"api_token": "x"}, "POST", "https://h/x", headers
+            )
+            is headers
+        )
+
+
+class _BareApiType(ApiTypesI):
+    """The base class itself, instantiated past the abstract-method guard,
+    so the default hook bodies can be exercised directly."""
+
+
+_BareApiType.__abstractmethods__ = frozenset()
+
+
+class TestApiTypesIBaseHooks:
+    @pytest.fixture()
+    def bare(self):
+        return _BareApiType()
+
+    def test_tags_skips_junk_entries(self):
+        out = ApiTypesI.tags(
+            {
+                "openai_models": [
+                    "junk",
+                    {"name": "m2"},
+                    {"name": "m1", "api_type": "OpenAI"},
+                ],
+                "ollama_models": "not-a-list",
+            }
+        )
+        assert list(out) == ["openai"]
+        assert [entry["id"] for entry in out["openai"]] == ["m1"]
+
+    def test_provider_field_with_no_provider(self, bare):
+        assert bare._provider_field(None, "name") == ""
+        assert bare._provider_field(None, "name", "fallback") == "fallback"
+
+    def test_request_path_routes_messages(self, bare):
+        assert bare.request_path("v1/messages") == ApiTypesI.messages_ep()
+
+    def test_request_body_passes_through_non_dicts(self, bare):
+        assert bare.request_body("raw", None) == "raw"
+
+    def test_defaults_of_the_optional_hooks(self, bare):
+        assert bare.answers_locally() is False
+        assert bare.respond(None) is None
+        assert bare.sign_request(None, "POST", "https://h", {"a": "b"}) == {"a": "b"}
+
+    def test_abstract_bodies_still_raise(self, bare):
+        for method in (
+            bare.chat_ep,
+            bare.completions_ep,
+            bare.responses_ep,
+            bare.embeddings_ep,
+        ):
+            with pytest.raises(NotImplementedError):
+                method()
+
+    def test_messages_ep_default_path(self):
+        assert ApiTypesI.messages_ep() == "/v1/messages"
+
+
+# ----------------------------------------------------------------------
+# The OpenAI type itself and its two foreign-protocol converters
+# ----------------------------------------------------------------------
+class TestOpenAiTypeEdges:
+    def test_endpoint_descriptors(self):
+        api = OpenAIApiType()
+        assert api.completions_ep() == api.chat_ep()
+        assert api.responses_ep() == "v1/responses"
+        assert api.embeddings_ep() == "v1/embeddings"
+
+    def test_anthropic_message_delta_becomes_a_finish_chunk(self):
+        chunk = OpenAIConverters.FromAnthropic.convert_stream_chunk(
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}
+        )
+        assert chunk["choices"][0]["finish_reason"] == "end_turn"
+        assert chunk["choices"][0]["delta"] == {}
+
+    def test_anthropic_unknown_event_yields_nothing(self):
+        assert (
+            OpenAIConverters.FromAnthropic.convert_stream_chunk({"type": "ping"})
+            is None
+        )
+
+    def test_ollama_iso_created_at_is_parsed(self):
+        converted = OpenAIConverters.FromOllama.convert(
+            {
+                "model": "llama3",
+                "created_at": "2026-01-15T10:30:00",
+                "message": {"role": "assistant", "content": "hi"},
+                "prompt_eval_count": 3,
+                "eval_count": 5,
+            }
+        )
+        from dateutil import parser  # noqa: PLC0415
+
+        assert (
+            converted["created"]
+            == parser.isoparse("2026-01-15T10:30:00").timestamp()
+        )
+        assert converted["usage"]["prompt_tokens"] == 3
+        assert converted["usage"]["completion_tokens"] == 5
+        assert converted["model"] == "llama3"

@@ -1179,3 +1179,202 @@ class TestVertexStreamChunkConverter:
         assert final["choices"] == [
             {"index": 0, "delta": {}, "finish_reason": "tool_calls"}
         ]
+
+
+# ----------------------------------------------------------------------
+# Converter and adapter edges
+# ----------------------------------------------------------------------
+class TestVertexEdges:
+    def test_embedding_body_edges(self):
+        kind = VertexAiType()
+        body = kind._build_embedding_body({"input": 7}, _provider())
+        assert body["requests"][0]["content"]["parts"][0]["text"] == "7"
+        body = kind._build_embedding_body(
+            {"input": "x", "dimensions": "wide"}, _provider()
+        )
+        assert "outputDimensionality" not in body["requests"][0]
+
+    def test_message_parts_edges(self):
+        parts = VertexAiConverters._message_parts
+        assert parts(None) == [{"text": ""}]
+        assert parts(7) == [{"text": "7"}]
+        assert parts(["a", 5, {"text": "b"}]) == [{"text": "a"}, {"text": "b"}]
+
+    def test_schema_translation_edges(self):
+        to_gemini = VertexAiConverters._openai_schema_to_gemini
+        assert to_gemini("x") == {"type": "STRING"}
+        assert to_gemini({"type": ["string", "null"]}) == {"type": "STRING"}
+        assert to_gemini({"type": "array", "items": {"type": "string"}}) == {
+            "type": "ARRAY",
+            "items": {"type": "STRING"},
+        }
+        assert to_gemini({"type": "string", "enum": ["a", "b"]}) == {
+            "type": "STRING",
+            "enum": ["a", "b"],
+        }
+
+    def test_function_declarations_skip_junk(self):
+        assert (
+            VertexAiConverters._function_declarations(
+                ["junk", {"type": "custom"}, {"function": {}}]
+            )
+            == []
+        )
+
+    def test_tool_config_edges(self):
+        assert VertexAiConverters._tool_config("weird") is None
+        assert VertexAiConverters._tool_config({"type": "other"}) is None
+
+    def test_convert_payload_skips_junk_messages(self):
+        body = VertexAiConverters.Payload.convert_payload(
+            {"messages": ["junk", {"role": "user", "content": "hi"}]}
+        )
+        assert len(body["contents"]) == 1
+        assert body["contents"][0]["parts"] == [{"text": "hi"}]
+
+    def test_parse_function_args_accepts_a_dict(self):
+        assert VertexAiConverters.Payload._parse_function_args({"a": 1}) == {"a": 1}
+
+    def test_function_call_parts_skip_unnamed_calls(self):
+        parts = VertexAiConverters.Payload._function_call_parts(
+            ["junk", {"function": {}}, {"function": {"name": "f"}}]
+        )
+        assert len(parts) == 1
+
+    def test_warn_orphan_tool_history_survives_junk(self):
+        VertexAiConverters.Payload._warn_orphan_tool_history(
+            ["junk", {"role": "tool", "tool_call_id": "t1"}]
+        )
+
+    def test_generation_config_edges(self):
+        config = VertexAiConverters.Payload._generation_config(
+            {
+                "max_tokens": "lots",
+                "response_format": {
+                    "type": "json_object",
+                    "schema": {"type": "object"},
+                },
+            },
+            None,
+        )
+        assert "maxOutputTokens" not in config
+        assert config["responseMimeType"] == "application/json"
+        assert config["responseSchema"] == {"type": "object"}
+
+    def test_convert_stream_chunk_ignores_non_dict_parts(self):
+        ctx = VertexAiConverters.FromGemini.new_stream_ctx()
+        ctx["started"] = True
+        chunk = VertexAiConverters.FromGemini.convert_stream_chunk(
+            {"candidates": [{"content": {"parts": ["junk"]}}]}, ctx
+        )
+        delta = chunk["choices"][0]["delta"]
+        assert "content" not in delta
+        assert "tool_calls" not in delta
+
+
+# ----------------------------------------------------------------------
+# Google access-token provider edges
+# ----------------------------------------------------------------------
+class TestGoogleAuthEdges:
+    def test_malformed_skew_env_falls_back(self, monkeypatch):
+        import importlib  # noqa: PLC0415
+
+        import llm_router_api.core.api_types.auth.google as ga  # noqa: PLC0415
+
+        monkeypatch.setenv("LLM_ROUTER_GOOGLE_TOKEN_REFRESH_SKEW", "soon")
+        importlib.reload(ga)
+        try:
+            assert ga.TOKEN_REFRESH_SKEW_SECONDS == 120
+        finally:
+            importlib.reload(ga)
+
+    def test_credentials_file_uses_the_service_account_factory(self, monkeypatch):
+        import sys  # noqa: PLC0415
+
+        service_account = mock.Mock()
+        oauth2 = mock.Mock(service_account=service_account)
+        monkeypatch.setitem(sys.modules, "google.oauth2", oauth2)
+        monkeypatch.setitem(
+            sys.modules, "google.oauth2.service_account", service_account
+        )
+        result = GoogleAccessTokenProvider._build_credentials(["s"], "/f.json")
+        assert (
+            result
+            == service_account.Credentials.from_service_account_file.return_value
+        )
+        service_account.Credentials.from_service_account_file.assert_called_once_with(
+            "/f.json", scopes=["s"]
+        )
+
+    def test_default_credentials_when_no_file(self, monkeypatch):
+        import llm_router_api.core.api_types.auth.google as ga  # noqa: PLC0415
+
+        fake_auth = mock.Mock()
+        fake_auth.default.return_value = ("creds", "proj")
+        monkeypatch.setattr(ga, "google_auth", fake_auth)
+        assert GoogleAccessTokenProvider._build_credentials(["s"], "") == "creds"
+        fake_auth.default.assert_called_once_with(scopes=["s"])
+
+    def _fake_provider(self, monkeypatch, creds):
+        import llm_router_api.core.api_types.auth.google as ga  # noqa: PLC0415
+
+        monkeypatch.setattr(ga, "Request", lambda: None)
+        monkeypatch.setattr(
+            GoogleAccessTokenProvider,
+            "_build_credentials",
+            staticmethod(lambda scopes, credentials_file: creds),
+        )
+
+    def test_resolve_token_wraps_refresh_failures(self, monkeypatch):
+        class _Creds:
+            token = "tok"
+            expiry = None
+
+            def refresh(self, request):
+                raise ValueError("metadata down")
+
+        self._fake_provider(monkeypatch, _Creds())
+        with pytest.raises(
+            RuntimeError, match="Failed to obtain a Google access token"
+        ):
+            GoogleAccessTokenProvider._resolve_token(["s"], "")
+
+    def test_resolve_token_lets_runtime_errors_through(self, monkeypatch):
+        class _Creds:
+            token = "tok"
+            expiry = None
+
+            def refresh(self, request):
+                raise RuntimeError("direct")
+
+        self._fake_provider(monkeypatch, _Creds())
+        with pytest.raises(RuntimeError, match="direct"):
+            GoogleAccessTokenProvider._resolve_token(["s"], "")
+
+    def test_resolve_token_without_a_token(self, monkeypatch):
+        class _Creds:
+            token = None
+            expiry = None
+
+            def refresh(self, request):
+                return None
+
+        self._fake_provider(monkeypatch, _Creds())
+        with pytest.raises(RuntimeError, match="did not yield a token"):
+            GoogleAccessTokenProvider._resolve_token(["s"], "")
+
+    def test_resolve_token_without_expiry_gets_the_fallback_ttl(self, monkeypatch):
+        import time  # noqa: PLC0415
+
+        class _Creds:
+            token = "tok"
+            expiry = None
+
+            def refresh(self, request):
+                return None
+
+        self._fake_provider(monkeypatch, _Creds())
+        before = time.time()
+        token, expires_at = GoogleAccessTokenProvider._resolve_token(["s"], "")
+        assert token == "tok"
+        assert expires_at >= before + 2990

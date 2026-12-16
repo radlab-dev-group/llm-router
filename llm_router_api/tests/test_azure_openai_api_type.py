@@ -488,3 +488,221 @@ class TestAzureRequestBody:
         assert body["tools"] == [{"type": "function"}]
         # `stream` stays: Azure selects the SSE mode from the body flag.
         assert body["stream"] is True
+
+
+# ----------------------------------------------------------------------
+# Entra ID provider edges — cache, sources and module-level env parsing
+# ----------------------------------------------------------------------
+class TestAzureTokenProviderEdges:
+    def test_explicit_token_url_wins(self):
+        assert (
+            AzureAdTokenProvider._token_url(
+                {"token_url": "https://token.example/oauth"}
+            )
+            == "https://token.example/oauth"
+        )
+
+    def test_expired_cache_entry_is_dropped(self):
+        import time  # noqa: PLC0415
+
+        AzureAdTokenProvider._CACHE["edge-key"] = ("tok", time.time() - 1)
+        assert AzureAdTokenProvider._cached_token("edge-key") is None
+        assert "edge-key" not in AzureAdTokenProvider._CACHE
+        AzureAdTokenProvider.clear_cache()
+
+    def test_unparseable_expires_in_gets_the_fallback_ttl(self):
+        import time  # noqa: PLC0415
+
+        token = AzureAdTokenProvider._store("edge-key", "tok", "abc")
+        assert token == "tok"
+        _, expires_at = AzureAdTokenProvider._CACHE["edge-key"]
+        assert expires_at >= time.time() + 2990
+        AzureAdTokenProvider.clear_cache()
+
+    def test_secret_without_client_id_is_not_a_configured_source(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_client_credentials(
+                    {"client_secret": "s"}, "k", errors
+                )
+                is None
+            )
+        # Not configured is not a failure worth reporting.
+        assert errors == []
+
+    def test_unreadable_federation_file_is_a_failure(self, tmp_path):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_client_credentials(
+                    {
+                        "client_id": "c",
+                        "federated_token_file": str(tmp_path / "missing.txt"),
+                    },
+                    "k",
+                    errors,
+                )
+                is None
+            )
+        assert any("unreadable" in error for error in errors)
+
+    def test_empty_federation_file_is_a_failure(self, tmp_path):
+        token_file = tmp_path / "token"
+        token_file.write_text("   \n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_client_credentials(
+                    {"client_id": "c", "federated_token_file": str(token_file)},
+                    "k",
+                    errors,
+                )
+                is None
+            )
+        assert any("empty" in error for error in errors)
+
+    def test_unreachable_token_endpoint_is_a_failure(self):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                azure_auth.requests,
+                "post",
+                side_effect=azure_auth.requests.ConnectionError("down"),
+            ),
+        ):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_client_credentials(
+                    {"client_id": "c", "client_secret": "s"}, "k", errors
+                )
+                is None
+            )
+        assert any("unreachable" in error for error in errors)
+
+    def test_token_response_without_a_token_is_a_failure(self):
+        response = mock.Mock(status_code=200, content=b"{}")
+        response.json.return_value = {}
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(azure_auth.requests, "post", return_value=response),
+        ):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_client_credentials(
+                    {"client_id": "c", "client_secret": "s"}, "k", errors
+                )
+                is None
+            )
+        assert any("no access_token" in error for error in errors)
+
+    def test_app_service_endpoint_forwards_the_client_id(self):
+        env = {
+            "IDENTITY_ENDPOINT": "http://127.0.0.1:8081/_id/token",
+            "IDENTITY_HEADER": "identity-secret",
+            "AZURE_CLIENT_ID": "client-1",
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                azure_auth.requests, "get", return_value=_token_response("app")
+            ) as fake_get,
+        ):
+            token = AzureAdTokenProvider._from_identity_endpoint({}, "k", [])
+        assert token == "app"
+        assert fake_get.call_args.kwargs["params"]["client_id"] == "client-1"
+        AzureAdTokenProvider.clear_cache()
+
+    def test_app_service_endpoint_unreachable(self):
+        env = {"IDENTITY_ENDPOINT": "http://x", "IDENTITY_HEADER": "s"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(
+                azure_auth.requests,
+                "get",
+                side_effect=azure_auth.requests.ConnectionError("down"),
+            ),
+        ):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_identity_endpoint({}, "k", errors) is None
+            )
+        assert any("unreachable" in error for error in errors)
+
+    def test_app_service_endpoint_bad_status(self):
+        env = {"IDENTITY_ENDPOINT": "http://x", "IDENTITY_HEADER": "s"}
+        response = mock.Mock(status_code=500, content=b"{}")
+        response.json.return_value = {}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(azure_auth.requests, "get", return_value=response),
+        ):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_identity_endpoint({}, "k", errors) is None
+            )
+        assert any("HTTP 500" in error for error in errors)
+
+    def test_app_service_endpoint_without_a_token(self):
+        env = {"IDENTITY_ENDPOINT": "http://x", "IDENTITY_HEADER": "s"}
+        response = mock.Mock(status_code=200, content=b"{}")
+        response.json.return_value = {}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(azure_auth.requests, "get", return_value=response),
+        ):
+            errors = []
+            assert (
+                AzureAdTokenProvider._from_identity_endpoint({}, "k", errors) is None
+            )
+        assert any("no access_token" in error for error in errors)
+
+    def test_imds_bad_status(self):
+        response = mock.Mock(status_code=404, content=b"{}")
+        response.json.return_value = {}
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(azure_auth.requests, "get", return_value=response),
+        ):
+            errors = []
+            assert AzureAdTokenProvider._from_imds({}, "k", errors) is None
+        assert any("IMDS answered HTTP 404" in error for error in errors)
+
+    def test_imds_response_without_a_token(self):
+        response = mock.Mock(status_code=200, content=b"{}")
+        response.json.return_value = {}
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(azure_auth.requests, "get", return_value=response),
+        ):
+            errors = []
+            assert AzureAdTokenProvider._from_imds({}, "k", errors) is None
+        assert any("IMDS returned no access_token" in error for error in errors)
+
+    def test_a_resolved_token_is_rechecked_under_the_lock(self, monkeypatch):
+        # The first cache read misses; under the refresh lock the second
+        # read sees a token another thread just minted.
+        reads = []
+
+        def _flaky(key):
+            reads.append(key)
+            return None if len(reads) == 1 else "tok"
+
+        monkeypatch.setattr(
+            AzureAdTokenProvider, "_cached_token", staticmethod(_flaky)
+        )
+        assert AzureAdTokenProvider.get_token({}) == "tok"
+
+    def test_malformed_env_ints_fall_back(self, monkeypatch):
+        import importlib  # noqa: PLC0415
+
+        monkeypatch.setenv("LLM_ROUTER_AZURE_TOKEN_REFRESH_SKEW", "x")
+        monkeypatch.setenv("LLM_ROUTER_AZURE_REQUEST_TIMEOUT", "x")
+        monkeypatch.setenv("LLM_ROUTER_AZURE_IDENTITY_TIMEOUT", "x")
+        importlib.reload(azure_auth)
+        try:
+            assert azure_auth.TOKEN_REFRESH_SKEW_SECONDS == 120
+            assert azure_auth.REQUEST_TIMEOUT_SECONDS == 10
+            assert azure_auth.IDENTITY_ENDPOINT_TIMEOUT_SECONDS == 3
+        finally:
+            importlib.reload(azure_auth)

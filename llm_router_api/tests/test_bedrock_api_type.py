@@ -26,6 +26,7 @@ import datetime
 import json
 import os
 import struct
+import time
 import zlib
 
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
@@ -40,6 +41,8 @@ from llm_router_api.core.api_types.auth.aws import (  # noqa: E402
     AwsSigV4Signer,
 )
 from llm_router_api.core.api_types.bedrock import (  # noqa: E402
+    CONVERSE_OPERATION,
+    INVOKE_OPERATION,
     BedrockConverters,
     BedrockType,
 )
@@ -47,7 +50,10 @@ from llm_router_api.core.api_types.dispatcher import (  # noqa: E402
     ApiTypesDispatcher,
 )
 from llm_router_api.core.api_types.eventstream import (  # noqa: E402
+    AwsEventStreamDecoder,
     AwsEventStreamError,
+    _decode_headers,
+    _describe_error,
     iter_events,
 )
 
@@ -1336,3 +1342,626 @@ class TestEventStreamDecoder:
         )
         with pytest.raises(AwsEventStreamError, match="not JSON"):
             list(iter_events([bytes(frame)]))
+
+
+# ----------------------------------------------------------------------
+# Adapter edges — endpoint descriptors, signing hooks, status eviction
+# ----------------------------------------------------------------------
+class TestBedrockAdapterEdges:
+    def test_endpoint_descriptors(self):
+        kind = BedrockType()
+        assert kind.chat_ep() == CONVERSE_OPERATION
+        assert kind.completions_ep() == CONVERSE_OPERATION
+        assert kind.responses_ep() == CONVERSE_OPERATION
+        assert kind.embeddings_ep() == INVOKE_OPERATION
+
+    def test_region_comes_from_provider_options(self):
+        assert BedrockType.region(_provider()) == "eu-central-1"
+
+    def test_iam_provider_is_signed_with_the_chain(self, monkeypatch):
+        monkeypatch.setattr(
+            AwsCredentialProvider,
+            "get_credentials",
+            staticmethod(lambda options: AwsCredentials("AK", "SK")),
+        )
+        signed = BedrockType().sign_request(
+            _provider(api_token=""),
+            "POST",
+            SIGN_URL,
+            {"Content-Type": "application/json"},
+            SIGN_BODY,
+        )
+        assert signed["Authorization"].startswith("AWS4-HMAC-SHA256 ")
+        assert signed["x-amz-date"]
+
+    def test_on_response_status_env_creds_have_nothing_to_evict(self, monkeypatch):
+        monkeypatch.setattr(
+            AwsCredentialProvider,
+            "_from_environment",
+            staticmethod(lambda: AwsCredentials("AK", "SK")),
+        )
+        with mock.patch.object(AwsCredentialProvider, "invalidate") as invalidate:
+            BedrockType().on_response_status(_provider(api_token=""), 403)
+        invalidate.assert_not_called()
+
+
+# ----------------------------------------------------------------------
+# The boto3 credential chain (a fake module stands in for the SDK)
+# ----------------------------------------------------------------------
+def _fake_boto3(monkeypatch, session_cls):
+    """Bind a fake ``boto3`` module whose ``Session`` is ``session_cls``."""
+    module = mock.Mock()
+    module.Session = session_cls
+    monkeypatch.setattr(aws_auth, "boto3", module)
+    monkeypatch.setattr(aws_auth, "_BOTO3_AVAILABLE", True)
+
+
+class TestAwsCredentialChainEdges:
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        for name in (
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_REGION",
+            "AWS_DEFAULT_REGION",
+            "AWS_PROFILE",
+        ):
+            monkeypatch.delenv(name, raising=False)
+        AwsCredentialProvider.clear_cache()
+        yield
+        AwsCredentialProvider.clear_cache()
+
+    def test_expires_soon_is_false_without_an_expiry(self):
+        assert AwsCredentials("AK", "SK").expires_soon() is False
+
+    def test_to_epoch_covers_every_input_shape(self):
+        import calendar  # noqa: PLC0415
+
+        assert AwsCredentialProvider._to_epoch(None) == 0.0
+        assert AwsCredentialProvider._to_epoch(42) == 42.0
+        assert AwsCredentialProvider._to_epoch("nope") == 0.0
+        naive = datetime.datetime(2026, 1, 15, 10, 30, 0)
+        assert AwsCredentialProvider._to_epoch(naive) == float(
+            calendar.timegm(naive.timetuple())
+        )
+        aware = naive.replace(tzinfo=datetime.timezone.utc)
+        assert AwsCredentialProvider._to_epoch(aware) == aware.timestamp()
+
+    def test_chain_credentials_with_expiry(self, monkeypatch):
+        import types  # noqa: PLC0415
+
+        expiry = datetime.datetime(
+            2026, 1, 15, 12, 0, 0, tzinfo=datetime.timezone.utc
+        )
+        frozen = types.SimpleNamespace(
+            access_key="AK", secret_key="SK", token="ST", expiry_time=expiry
+        )
+
+        class _Session:
+            profile_name = None
+            region_name = "eu-central-1"
+
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+            def get_credentials(self):
+                return mock.Mock(get_frozen_credentials=lambda: frozen)
+
+        _fake_boto3(monkeypatch, _Session)
+        credentials = AwsCredentialProvider._from_boto3(region="eu-central-1")
+        assert credentials.access_key == "AK"
+        assert credentials.session_token == "ST"
+        assert credentials.expires_at == expiry.timestamp()
+        assert credentials.source == "boto3:default"
+
+    def test_long_lived_chain_keys_get_the_fallback_ttl(self, monkeypatch):
+        import types  # noqa: PLC0415
+
+        # No ``expiry_time`` attribute at all: long-lived keys.
+        frozen = types.SimpleNamespace(access_key="AK", secret_key="SK", token=None)
+
+        class _Session:
+            profile_name = "work"
+
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+            def get_credentials(self):
+                return mock.Mock(get_frozen_credentials=lambda: frozen)
+
+        _fake_boto3(monkeypatch, _Session)
+        before = time.time()
+        credentials = AwsCredentialProvider._from_boto3()
+        assert credentials.expires_at >= before + 3000
+        assert credentials.session_token == ""
+        assert credentials.source == "boto3:work"
+
+    def test_generic_chain_failure_is_wrapped(self, monkeypatch):
+        class _Session:
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+            def get_credentials(self):
+                raise ValueError("profile exploded")
+
+        _fake_boto3(monkeypatch, _Session)
+        with pytest.raises(RuntimeError, match="Failed to resolve AWS credentials"):
+            AwsCredentialProvider._from_boto3()
+
+    def test_runtime_error_from_the_chain_is_not_wrapped(self, monkeypatch):
+        class _Session:
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+            def get_credentials(self):
+                raise RuntimeError("direct failure")
+
+        _fake_boto3(monkeypatch, _Session)
+        with pytest.raises(RuntimeError, match="direct failure"):
+            AwsCredentialProvider._from_boto3()
+
+    def test_empty_chain_raises(self, monkeypatch):
+        class _Session:
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+            def get_credentials(self):
+                return None
+
+        _fake_boto3(monkeypatch, _Session)
+        with pytest.raises(RuntimeError, match="no credentials"):
+            AwsCredentialProvider._from_boto3()
+
+    def test_incomplete_chain_pair_raises(self, monkeypatch):
+        import types  # noqa: PLC0415
+
+        frozen = types.SimpleNamespace(
+            access_key="AK", secret_key="", token="", expiry_time=None
+        )
+
+        class _Session:
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+            def get_credentials(self):
+                return mock.Mock(get_frozen_credentials=lambda: frozen)
+
+        _fake_boto3(monkeypatch, _Session)
+        with pytest.raises(RuntimeError, match="incomplete pair"):
+            AwsCredentialProvider._from_boto3()
+
+    def test_resolve_region_falls_back_to_the_boto3_session(self, monkeypatch):
+        class _Session:
+            region_name = "us-east-2"
+
+            def __init__(self, profile_name=None, region_name=None):
+                pass
+
+        _fake_boto3(monkeypatch, _Session)
+        assert AwsCredentialProvider.resolve_region({}) == "us-east-2"
+
+    def test_resolve_region_swallows_boto3_failures(self, monkeypatch):
+        class _Session:
+            def __init__(self, profile_name=None, region_name=None):
+                raise RuntimeError("no session")
+
+        _fake_boto3(monkeypatch, _Session)
+        assert AwsCredentialProvider.resolve_region({}) == ""
+
+    def test_a_resolved_credential_is_rechecked_under_the_lock(self, monkeypatch):
+        # The first cache read misses; by the time the refresh lock is held
+        # another thread's resolution is visible, and the second read wins.
+        resolved = AwsCredentials("AK", "SK", expires_at=time.time() + 3600)
+        reads = []
+
+        def _flaky(key):
+            reads.append(key)
+            return None if len(reads) == 1 else resolved
+
+        monkeypatch.setattr(
+            AwsCredentialProvider, "_cached_credentials", staticmethod(_flaky)
+        )
+        monkeypatch.setattr(
+            AwsCredentialProvider,
+            "_from_boto3",
+            staticmethod(
+                lambda profile="", region="": pytest.fail("resolved twice")
+            ),
+        )
+        assert (
+            AwsCredentialProvider.get_credentials({"region": "eu-central-1"})
+            is resolved
+        )
+
+
+# ----------------------------------------------------------------------
+# SigV4 signing edges
+# ----------------------------------------------------------------------
+class TestAwsSigV4Edges:
+    def _credentials(self):
+        return AwsCredentials(ACCESS_KEY, SECRET_KEY)
+
+    def test_naive_timestamp_is_read_as_utc(self):
+        naive = SIGN_TS.replace(tzinfo=None)
+        signed = AwsSigV4Signer.sign(
+            method="POST",
+            url=SIGN_URL,
+            headers={},
+            body=SIGN_BODY,
+            region="eu-central-1",
+            credentials=self._credentials(),
+            timestamp=naive,
+        )
+        assert signed["x-amz-date"] == SIGN_TS.strftime("%Y%m%dT%H%M%SZ")
+
+    def test_url_without_a_host_raises(self):
+        with pytest.raises(ValueError, match="absolute host"):
+            AwsSigV4Signer.sign(
+                method="POST",
+                url="/model/x/converse",
+                headers={},
+                body=None,
+                region="eu-central-1",
+                credentials=self._credentials(),
+            )
+
+    def test_empty_path_canonicalises_to_the_root(self):
+        assert AwsSigV4Signer._canonical_uri("") == "/"
+
+    def test_canonical_headers_drop_the_unsigned_ones(self):
+        block, signed = AwsSigV4Signer._canonical_headers(
+            {
+                "X-Keep": "value",
+                "X-Gone": None,
+                "Authorization": "ignored",
+                "User-Agent": "ignored",
+                "Expect": "100-continue",
+                "Transfer-Encoding": "chunked",
+                "X-Spaces": "a   b",
+            }
+        )
+        assert block == "x-keep:value\nx-spaces:a b\n"
+        assert signed == "x-keep;x-spaces"
+
+
+# ----------------------------------------------------------------------
+# Payload / response converter edges
+# ----------------------------------------------------------------------
+class TestBedrockConverterEdges:
+    def test_sniffers_reject_non_dict_payloads(self):
+        assert BedrockConverters.is_bedrock_converse_response("stopReason") is False
+        assert BedrockConverters.is_bedrock_embedding_response([]) is False
+
+    def test_image_from_url_edges(self):
+        assert BedrockConverters._image_from_url("") is None
+        jpg = BedrockConverters._image_from_url("data:image/jpg;base64,aGk=")
+        assert jpg == {"format": "jpeg", "source": {"bytes": "aGk="}}
+        assert (
+            BedrockConverters._image_from_url("data:image/tiff;base64,aGk=") is None
+        )
+        assert (
+            BedrockConverters._image_from_url("data:image/png;base64,!!!!") is None
+        )
+
+    def test_message_content_blocks_edges(self):
+        blocks = BedrockConverters._message_content_blocks
+        assert blocks(None) == [{"text": ""}]
+        assert blocks("") == [{"text": ""}]
+        assert blocks(7) == [{"text": "7"}]
+        assert blocks(["a", 5, {"text": "b"}, {"type": "weird"}]) == [
+            {"text": "a"},
+            {"text": "b"},
+        ]
+
+    def test_parse_tool_input_edges(self):
+        assert BedrockConverters._parse_tool_input({"a": 1}) == {"a": 1}
+        assert BedrockConverters._parse_tool_input(None) == {}
+        assert BedrockConverters._parse_tool_input("") == {}
+
+    def test_tool_call_names_survive_malformed_entries(self):
+        names = BedrockConverters._tool_call_names(
+            [
+                "junk",
+                {
+                    "tool_calls": [
+                        "junk",
+                        {"id": "1", "function": {"name": "weather"}},
+                    ]
+                },
+            ]
+        )
+        assert names == {"1": "weather"}
+
+    def test_convert_payload_skips_junk_messages_and_tool_calls(self):
+        body = BedrockConverters.Payload.convert_payload(
+            {
+                "messages": [
+                    "junk",
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            "junk",
+                            {"function": {}},
+                            {
+                                "id": "t1",
+                                "function": {"name": "weather", "arguments": "{}"},
+                            },
+                        ],
+                    },
+                ]
+            }
+        )
+        assert len(body["messages"]) == 1
+        blocks = body["messages"][0]["content"]
+        assert len(blocks) == 1
+        assert blocks[0]["toolUse"]["toolUseId"] == "t1"
+
+    def test_tool_config_skips_unusable_entries(self):
+        assert (
+            BedrockConverters.Payload._tool_config(
+                {
+                    "tools": [
+                        "junk",
+                        {"type": "custom"},
+                        {"function": {"description": "no name"}},
+                    ]
+                }
+            )
+            is None
+        )
+
+    def test_output_config_covers_json_schema_shapes(self):
+        schema = {"type": "object"}
+        assert BedrockConverters.Payload._output_config(
+            {
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {"schema": schema},
+                }
+            }
+        ) == {"textFormat": {"type": "json", "structure": {"json": schema}}}
+        assert BedrockConverters.Payload._output_config(
+            {"response_format": {"type": "json_schema"}}
+        ) == {"textFormat": {"type": "json"}}
+        assert (
+            BedrockConverters.Payload._output_config(
+                {"response_format": {"type": "text"}}
+            )
+            is None
+        )
+
+
+# ----------------------------------------------------------------------
+# Embedding body edges
+# ----------------------------------------------------------------------
+class TestBedrockEmbeddingEdges:
+    def test_non_string_input_becomes_one_text(self):
+        body = BedrockConverters.Payload.build_embedding_body(
+            {"input": 42}, model_id="amazon.titan-embed-text-v2:0"
+        )
+        assert body == {"inputText": "42"}
+
+    def test_unparseable_dimensions_are_dropped(self):
+        body = BedrockConverters.Payload.build_embedding_body(
+            {"input": "x", "dimensions": "wide"},
+            model_id="amazon.titan-embed-text-v2:0",
+        )
+        assert body == {"inputText": "x"}
+
+    def test_nova_rejects_batched_inputs(self):
+        with pytest.raises(ValueError, match="one input per request"):
+            BedrockConverters.Payload.build_embedding_body(
+                {"input": ["a", "b"]}, model_id="amazon.nova-embed-v1:0"
+            )
+
+    def test_nova_dimensions_go_into_the_config_block(self):
+        body = BedrockConverters.Payload.build_embedding_body(
+            {"input": "x", "dimensions": 256}, model_id="amazon.nova-embed-v1:0"
+        )
+        assert body == {"input": {"text": "x"}, "config": {"dimensions": 256}}
+
+    def test_cohere_truncate_option(self):
+        provider = _provider(
+            model_path="cohere.embed-english-v3",
+            provider_options={"region": "eu-central-1", "embedding_truncate": "END"},
+        )
+        body = BedrockConverters.Payload.build_embedding_body(
+            {"input": "x"}, provider=provider, model_id="cohere.embed-english-v3"
+        )
+        assert body["truncate"] == "END"
+
+
+# ----------------------------------------------------------------------
+# Converse stream conversion edges
+# ----------------------------------------------------------------------
+class TestBedrockStreamEdges:
+    def test_tool_delta_with_a_whole_object_input(self):
+        ctx = BedrockConverters.FromBedrock.new_stream_ctx()
+        converted = BedrockConverters.FromBedrock.convert_event(
+            "contentBlockDelta",
+            {
+                "contentBlockIndex": 0,
+                "delta": {"toolUse": {"input": {"city": "NY"}}},
+            },
+            ctx,
+        )
+        arguments = converted["choices"][0]["delta"]["tool_calls"][0]["function"][
+            "arguments"
+        ]
+        assert json.loads(arguments) == {"city": "NY"}
+        assert ctx["tool_seq"] == 1
+
+    def test_delta_without_content_returns_none(self):
+        ctx = BedrockConverters.FromBedrock.new_stream_ctx()
+        ctx["started"] = True
+        assert (
+            BedrockConverters.FromBedrock.convert_event(
+                "contentBlockDelta", {"delta": {}}, ctx
+            )
+            is None
+        )
+
+    def test_content_block_start_without_tool_use_returns_none(self):
+        ctx = BedrockConverters.FromBedrock.new_stream_ctx()
+        assert (
+            BedrockConverters.FromBedrock.convert_event(
+                "contentBlockStart", {"start": {}}, ctx
+            )
+            is None
+        )
+
+
+# ----------------------------------------------------------------------
+# Event-stream frame edges
+# ----------------------------------------------------------------------
+class TestEventStreamEdges:
+    def test_trailing_partial_bytes_at_end_of_stream(self):
+        decoder = AwsEventStreamDecoder()
+        decoder.feed(b"12345678")
+        with pytest.raises(AwsEventStreamError, match="trailing bytes"):
+            decoder.feed(None)
+
+    def test_header_length_exceeding_the_frame(self):
+        blob = struct.pack("!II", 64, 80) + b"\x00" * 20
+        with pytest.raises(AwsEventStreamError, match="exceeds"):
+            AwsEventStreamDecoder().feed(blob)
+
+    def test_every_header_value_type(self):
+        data = (
+            b"\x02bt"
+            + b"\x00"
+            + b"\x02bf"
+            + b"\x01"
+            + b"\x01b"
+            + b"\x02"
+            + b"\xfe"
+            + b"\x01s"
+            + b"\x03"
+            + b"\xff\xfe"
+            + b"\x01i"
+            + b"\x04"
+            + b"\x00\x00\x01\x00"
+            + b"\x01l"
+            + b"\x05"
+            + struct.pack("!q", -7)
+            + b"\x01t"
+            + b"\x08"
+            + struct.pack("!q", 1234567890)
+            + b"\x02ba"
+            + b"\x06"
+            + struct.pack("!I", 3)
+            + b"abc"
+            + b"\x02st"
+            + b"\x07"
+            + struct.pack("!H", 2)
+            + b"hi"
+            + b"\x01u"
+            + b"\x09"
+            + bytes(range(16))
+        )
+        headers = _decode_headers(data, 0, len(data))
+        assert headers == {
+            "bt": True,
+            "bf": False,
+            "b": -2,
+            "s": -2,
+            "i": 256,
+            "l": -7,
+            "t": 1234567890,
+            "ba": b"abc",
+            "st": "hi",
+            "u": bytes(range(16)).hex(),
+        }
+
+    def test_truncated_header_name(self):
+        with pytest.raises(
+            AwsEventStreamError, match="Truncated event-stream header name"
+        ):
+            _decode_headers(b"\x05ab", 0, 3)
+
+    def test_header_name_without_a_value_type(self):
+        with pytest.raises(AwsEventStreamError, match="no value type"):
+            _decode_headers(b"\x02ab", 0, 3)
+
+    def test_truncated_header_value(self):
+        with pytest.raises(
+            AwsEventStreamError, match="Truncated event-stream header value"
+        ):
+            _decode_headers(b"\x01b\x02", 0, 3)
+
+    def test_truncated_uuid_header(self):
+        with pytest.raises(
+            AwsEventStreamError, match="Truncated event-stream header value"
+        ):
+            _decode_headers(b"\x01u\x09" + bytes(15), 0, 1 + 2 + 15)
+
+    def test_unknown_header_value_type(self):
+        with pytest.raises(AwsEventStreamError, match="Unknown event-stream header"):
+            _decode_headers(b"\x01x\x63", 0, 3)
+
+    def test_describe_error_without_a_message(self):
+        assert (
+            _describe_error("someEvent", {}, {})
+            == "Bedrock stream error (someEvent)."
+        )
+
+
+class TestBedrockConverterTailEdges:
+    def test_tool_result_with_list_content(self):
+        body = BedrockConverters.Payload.convert_payload(
+            {
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [
+                            {
+                                "id": "t1",
+                                "function": {"name": "w", "arguments": "{}"},
+                            }
+                        ],
+                    },
+                    {
+                        "role": "tool",
+                        "tool_call_id": "t1",
+                        "content": [{"type": "text", "text": "sunny"}],
+                    },
+                ]
+            }
+        )
+        tool_blocks = body["messages"][1]["content"]
+        assert tool_blocks[0]["toolResult"]["content"] == [{"text": "sunny"}]
+
+    def test_unparseable_max_tokens_is_dropped(self):
+        assert (
+            BedrockConverters.Payload._inference_config({"max_tokens": "many"}) == {}
+        )
+
+    def test_tool_uses_skips_non_dict_blocks(self):
+        converted = BedrockConverters.FromBedrock.convert_response(
+            {
+                "output": {
+                    "message": {
+                        "role": "assistant",
+                        "content": ["junk", {"role": "assistant"}],
+                    }
+                },
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 1, "outputTokens": 2},
+            }
+        )
+        assert converted["choices"][0]["message"]["content"] == ""
+
+
+class TestAwsModuleEnvFallbacks:
+    def test_malformed_refresh_skew_env_falls_back(self, monkeypatch):
+        # The module-level int() parse must survive a garbage env value;
+        # reloading exercises that import-time branch.
+        import importlib  # noqa: PLC0415
+
+        monkeypatch.setenv("LLM_ROUTER_AWS_TOKEN_REFRESH_SKEW", "soon")
+        importlib.reload(aws_auth)
+        try:
+            assert aws_auth.CREDENTIAL_REFRESH_SKEW_SECONDS == 300
+        finally:
+            importlib.reload(aws_auth)
