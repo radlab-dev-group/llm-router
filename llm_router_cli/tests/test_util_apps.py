@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -519,3 +520,330 @@ def test_verbose_config_dump_masks_token(
     all_text = "\n".join(r.getMessage() for r in caplog.records)
     assert secret not in all_text, "the token must never appear in logs"
     assert "'llm_router_token': '***'" in all_text
+
+
+# --------------------------------------------------------------------- #
+# classifier edges
+# --------------------------------------------------------------------- #
+def _classifier_app(tmp_path, **overrides):
+    dataset_dir = tmp_path / "ds"
+    dataset_dir.mkdir(exist_ok=True)
+    prompts_dir = tmp_path / "prompts"
+    prompts_dir.mkdir(exist_ok=True)
+    kwargs = dict(
+        dataset_dir=dataset_dir,
+        prompts_dir=prompts_dir,
+        llm_router_url="http://localhost:8080",
+        model_name="m",
+        n_sample=50,
+    )
+    kwargs.update(overrides)
+    return GenAIClassifierApp(**kwargs)
+
+
+class TestClassifierEdges:
+    def test_load_local_datasets_adds_extra_paths_once(self, tmp_path):
+        app = _classifier_app(tmp_path)
+        _write_jsonl(tmp_path / "ds" / "main.jsonl", [{"Tekst": "a"}])
+        extra = tmp_path / "extra.jsonl"
+        _write_jsonl(extra, [{"Tekst": "b"}])
+        # The duplicate extra is skipped; the file is loaded exactly once.
+        app.dataset_paths = [extra, extra]
+
+        loaded = app._load_local_datasets()
+
+        assert {item["name"] for item in loaded} == {"main", "extra"}
+
+    def test_load_local_datasets_without_any_file(self, tmp_path):
+        app = _classifier_app(tmp_path)
+        app.dataset_paths = []
+        assert app._load_local_datasets() == []
+
+    def test_load_local_datasets_warns_on_missing_text_column(self, tmp_path):
+        app = _classifier_app(tmp_path)
+        _write_jsonl(tmp_path / "ds" / "other.jsonl", [{"inny": "x"}])
+
+        loaded = app._load_local_datasets()
+
+        assert len(loaded) == 1
+        assert loaded[0]["fields"] == ["inny"]
+
+    def test_parse_llm_json_returns_none_on_garbage(self):
+        assert GenAIClassifierApp._parse_llm_json("not json at all") is None
+
+    def test_iter_jsonl_skips_blank_malformed_and_non_dict(self, tmp_path):
+        path = tmp_path / "recs.jsonl"
+        path.write_text('{"a": 1}\n\n{broken\n[1, 2]\n', encoding="utf-8")
+        records = list(GenAIClassifierApp._iter_jsonl(path))
+        assert records == [{"a": 1}]
+
+    def test_load_existing_texts_backfills_aug_file(self, tmp_path):
+        app = _classifier_app(tmp_path)
+        out_path = tmp_path / "ds.jsonl"
+        _write_jsonl(
+            out_path,
+            [
+                {
+                    "text": "t1",
+                    "field": "f1",
+                    "features": [{"name": "g", "response": {"exists": True}}],
+                },
+                {
+                    "text": "t2",
+                    "field": "f2",
+                    "features": [{"name": "h", "response": {"class": "cat"}}],
+                },
+                {"no_text": 1},
+            ],
+        )
+
+        seen = app._load_existing_texts(out_path)
+
+        assert seen == {("f1", "t1"), ("f2", "t2")}
+        aug_path = tmp_path / "ds_clean_labels.jsonl"
+        backfilled = _read_jsonl(aug_path)
+        assert {rec["original_field"] for rec in backfilled} == {"f1", "f2"}
+        assert [rec["labels"] for rec in backfilled] == [["g"], ["cat"]]
+
+    def test_load_existing_texts_without_file(self, tmp_path):
+        app = _classifier_app(tmp_path)
+        assert app._load_existing_texts(tmp_path / "missing.jsonl") == set()
+
+    def test_extract_labels_covers_both_response_shapes(self):
+        labels = GenAIClassifierApp._extract_labels(
+            [
+                {"name": "g", "response": {"exists": True}},
+                {"name": "h", "response": {"class": "cat"}},
+                {"name": "i", "response": {"exists": False}},
+                {"name": "j", "response": {}},
+            ]
+        )
+        assert labels == ["g", "cat"]
+
+    def test_classify_gives_up_after_retries(self, monkeypatch):
+        import llm_router_cli.util.genai_classifier as clf_mod
+
+        monkeypatch.setattr(clf_mod, "_ADDITIONAL_PROMPT_JSON", " BE STRICT ")
+        # A plain instance is enough — _classify_text touches no directories.
+        app = GenAIClassifierApp(
+            dataset_dir=Path("/tmp"),
+            prompts_dir=Path("/tmp"),
+            llm_router_url="http://localhost:8080",
+            model_name="m",
+        )
+        client = mock.Mock()
+        client.extended_conversation_with_model.return_value = _FakeConvResponse(
+            "garbage"
+        )
+        prompt_handler = mock.Mock()
+        prompt_handler.get_prompt.return_value = "P"
+
+        result = app._classify_text(
+            client,
+            prompt_handler,
+            "some text",
+            "feat",
+            retry_when_invalid_json=2,
+        )
+
+        assert result == {}
+        assert client.extended_conversation_with_model.call_count == 2
+
+    def test_validate_directory_errors(self, tmp_path):
+        with pytest.raises(ValueError, match="Dataset directory"):
+            _classifier_app(tmp_path, dataset_dir=tmp_path / "nope")._validate()
+        with pytest.raises(ValueError, match="Prompts directory"):
+            _classifier_app(tmp_path, prompts_dir=tmp_path / "nope")._validate()
+        with pytest.raises(ValueError, match="Output directory is not given"):
+            _classifier_app(tmp_path, output_dir=None)._validate()
+        app = _classifier_app(tmp_path, output_dir=tmp_path / "out")
+        app.output_dir = tmp_path / "missing-out"
+        with pytest.raises(ValueError, match="Output directory does not exist"):
+            app._validate()
+
+    def test_process_dataset_samples_and_resumes(self, tmp_path):
+        import queue as queue_mod
+
+        app = _classifier_app(tmp_path, n_sample=None)
+        ds_item = {
+            "name": "ds",
+            "fields": ["Tekst", "empty"],
+            "dataset": [{"Tekst": "a"}, {"Tekst": "b"}],
+        }
+        out_path = tmp_path / "ds" / "ds.jsonl"
+        _write_jsonl(out_path, [{"text": "a", "field": "Tekst"}])
+
+        task_q = queue_mod.Queue()
+        app._process_dataset(ds_item, task_q)
+
+        tasks = list(task_q.queue)
+        assert len(tasks) == 1
+        assert tasks[0][1] == "Tekst" and tasks[0][2] == "b"
+
+
+# --------------------------------------------------------------------- #
+# translate edges
+# --------------------------------------------------------------------- #
+class TestTranslateEdges:
+    def test_batch_texts_without_batching(self, fake_translate):
+        app = TranslateApp(**_translate_kwargs(["d.jsonl"]))
+        app.batch_size = 0
+        assert app._batch_texts(["a"]) == [["a"]]
+        assert app._batch_texts([]) == []
+
+    def test_translate_batches_multithreaded(self, fake_translate):
+        app = TranslateApp(**_translate_kwargs(["d.jsonl"]))
+        app.num_workers = 2
+        app.batch_size = 1
+
+        result = app._translate_batches([["a"], ["b", "c"]])
+
+        assert result == ["TR:a", "TR:b", "TR:c"]
+
+    def test_run_without_dataset_paths_raises(self, fake_translate):
+        app = TranslateApp(**_translate_kwargs([]))
+        with pytest.raises(ValueError, match="No dataset paths"):
+            app.run()
+
+
+# --------------------------------------------------------------------- #
+# augmentation edges
+# --------------------------------------------------------------------- #
+def _aug_app(tmp_path, **overrides):
+    dataset_path = tmp_path / "dataset.jsonl"
+    if not dataset_path.is_file():
+        _write_jsonl(
+            dataset_path,
+            [{"Tekst": "text-0", "label": "cat"}],
+        )
+    prompt_file = tmp_path / "prompt.txt"
+    prompt_file.write_text("P {CLASS_LIST_PLACEHOLDER}", encoding="utf-8")
+    kwargs = dict(
+        dataset_path=dataset_path,
+        prompt_path=prompt_file,
+        labels=["cat"],
+        llm_router_url="http://localhost:8080",
+        model_name="m",
+        num_workers=1,
+        batch_save_size=5,
+    )
+    kwargs.update(overrides)
+    return GenAIDataAugmentationApp(**kwargs), dataset_path, prompt_file
+
+
+class TestAugmentationEdges:
+    def test_parsed_augmented_returns_none_on_garbage(self):
+        from llm_router_cli.util.genai_data_augmentation import AugmentedRecord
+
+        rec = AugmentedRecord(
+            original_text="t", labels=["l"], augmented_text="plain words"
+        )
+        assert rec._parsed_augmented() is None
+        data = rec.to_dict()
+        assert data["augmented_text"] == "plain words"
+
+    def test_to_dict_keeps_a_json_array(self):
+        from llm_router_cli.util.genai_data_augmentation import AugmentedRecord
+
+        rec = AugmentedRecord(
+            original_text="t", labels=["l"], augmented_text="[1, 2]"
+        )
+        assert rec.to_dict()["augmented_results"] == [1, 2]
+
+    def test_load_dataset_requires_the_text_column(self, tmp_path):
+        dataset = tmp_path / "dataset.jsonl"
+        _write_jsonl(dataset, [{"only_label": "cat"}])
+        app, _, _ = _aug_app(tmp_path, dataset_path=dataset)
+        with pytest.raises(ValueError, match="not found in dataset"):
+            app._load_dataset()
+
+    def test_load_dataset_warns_about_a_missing_label_column(self, tmp_path):
+        dataset = tmp_path / "dataset.jsonl"
+        _write_jsonl(dataset, [{"Tekst": "t"}])
+        app, _, _ = _aug_app(tmp_path, dataset_path=dataset)
+        records = app._load_dataset()
+        assert records == [{"Tekst": "t"}]
+
+    @pytest.mark.parametrize(
+        "raw,expected",
+        [
+            ("['a', 'b']", ["a", "b"]),
+            ("[broken]", "[broken]"),
+            ("cat", "cat"),
+        ],
+    )
+    def test_coerce_label_value(self, raw, expected):
+        from llm_router_cli.util.genai_data_augmentation import (
+            GenAIDataAugmentationApp as A,
+        )
+
+        assert A._coerce_label_value(raw) == expected
+
+    def test_label_matching_helpers(self, tmp_path):
+        app, _, _ = _aug_app(tmp_path)
+        assert app._matches_label(["cat", "dog"], "cat") is True
+        assert app._matches_label(["cat", "dog"], "fish") is False
+        assert app._matches_label(" cat ", "cat") is True
+        assert app._normalize_labels([" cat ", "dog"]) == ["cat"]
+
+    def test_validate_requires_both_files(self, tmp_path):
+        app, _, _ = _aug_app(tmp_path)
+        app.dataset_path = tmp_path / "missing.jsonl"
+        with pytest.raises(ValueError, match="Dataset file"):
+            app._validate()
+
+        app2, _, _ = _aug_app(tmp_path, prompt_path=tmp_path / "no.txt")
+        with pytest.raises(ValueError, match="Prompt file"):
+            app2._validate()
+
+    def test_build_task_queue_without_matching_samples(self, tmp_path):
+        app, _, _ = _aug_app(tmp_path, labels=["ghost"])
+        task_q = app._build_task_queue()
+        assert task_q.empty()
+        assert app._all_samples_info == ""
+
+    def test_process_swallows_a_failing_augment(self, tmp_path):
+        app, _, _ = _aug_app(tmp_path)
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("llm down")
+
+        app._augment_text = boom
+        result = app._process(
+            mock.Mock(),
+            ("prompt", "samples"),
+            tmp_path / "out.jsonl",
+            ["cat"],
+            "t",
+        )
+        assert result is None
+
+    def test_flush_aux_handles_string_dict_and_junk_examples(self, tmp_path):
+        from llm_router_cli.util.genai_data_augmentation import (
+            AugmentedRecord,
+        )
+
+        out_path = tmp_path / "ds_augmented.jsonl"
+        records = [
+            AugmentedRecord(
+                original_text="t1",
+                labels=["cat"],
+                augmented_text='{"augmented_examples": "not-a-list"}',
+            ),
+            AugmentedRecord(
+                original_text="t2",
+                labels=["dog"],
+                augmented_text=(
+                    '{"augmented_examples": ["ex", '
+                    '{"text": "t3", "labels": ["owl"]}]}'
+                ),
+            ),
+        ]
+        app, _, _ = _aug_app(tmp_path)
+        app._flush_aux(out_path, records)
+
+        train = _read_jsonl(tmp_path / "ds_augmented-train.jsonl")
+        assert train == [
+            {"text": "ex", "labels": ["dog"]},
+            {"text": "t3", "labels": ["owl"]},
+        ]
