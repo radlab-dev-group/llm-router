@@ -196,10 +196,9 @@ class TranslateApp:
                 started_at: Dict[Any, float] = {}
                 future_to_idx = {}
                 for idx, batch in enumerate(batches):
-                    future_to_idx[executor.submit(self.service.translate, batch)] = (
-                        idx
-                    )
-                    started_at[future_to_idx] = time.perf_counter()
+                    future = executor.submit(self.service.translate, batch)
+                    future_to_idx[future] = idx
+                    started_at[future] = time.perf_counter()
                 pbar = tqdm(
                     total=total,
                     desc="Translating (multi thread)",
