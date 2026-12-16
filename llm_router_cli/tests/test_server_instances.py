@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import signal
 import socket
 import sys
@@ -30,6 +31,9 @@ import pytest
 
 from llm_router_cli.cli import main
 from llm_router_cli.cli.commands import server as server_module
+from llm_router_cli.cli.commands.server import instances as instances_mod
+from llm_router_cli.cli.commands.server import lifecycle as lifecycle_mod
+from llm_router_cli.cli.commands.server import setup as setup_mod
 from llm_router_cli.cli.commands.server import (
     DEFAULT_INSTANCE,
     INSTANCE_ENV_VAR,
@@ -80,9 +84,9 @@ def state_home(tmp_path, monkeypatch):
     relative to the launch CWD, so a valid (empty) one is created next to the
     chdir'ed home. Tests that want a broken config overwrite or delete it.
     """
-    monkeypatch.setattr(server_module, "_STATE_DIR", tmp_path)
-    monkeypatch.setattr(server_module, "DEFAULT_PID_FILE", tmp_path / "server.pid")
-    monkeypatch.setattr(server_module, "DEFAULT_LOG_FILE", tmp_path / "server.log")
+    monkeypatch.setattr(instances_mod, "_STATE_DIR", tmp_path)
+    monkeypatch.setattr(instances_mod, "DEFAULT_PID_FILE", tmp_path / "server.pid")
+    monkeypatch.setattr(instances_mod, "DEFAULT_LOG_FILE", tmp_path / "server.log")
     monkeypatch.delenv(INSTANCE_ENV_VAR, raising=False)
     monkeypatch.delenv("LLM_ROUTER_LOG_FILENAME", raising=False)
     monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
@@ -167,7 +171,7 @@ def _fake_spawn() -> Tuple[Dict[str, Any], List[List[str]]]:
         state["record"] = record
         return record
 
-    server_module.subprocess.Popen = fake_popen  # type: ignore[method-assign]
+    subprocess.Popen = fake_popen  # type: ignore[method-assign]
     ServerCommand.build_run_record = classmethod(build_run_record)  # type: ignore[assignment]
     return state, calls
 
@@ -175,13 +179,13 @@ def _fake_spawn() -> Tuple[Dict[str, Any], List[List[str]]]:
 @pytest.fixture
 def fake_spawn():
     """Provide the patched ``Popen`` and restore it afterwards."""
-    original_popen = server_module.subprocess.Popen
+    original_popen = subprocess.Popen
     original_build = ServerCommand.build_run_record
     state, calls = _fake_spawn()
     try:
         yield state, calls
     finally:
-        server_module.subprocess.Popen = original_popen  # type: ignore[method-assign]
+        subprocess.Popen = original_popen  # type: ignore[method-assign]
         ServerCommand.build_run_record = original_build  # type: ignore[method-assign]
 
 
@@ -219,8 +223,8 @@ def test_default_instance_keeps_the_legacy_layout(state_home):
     assert instance.run_file == state_home / "server.pid.run"
     assert instance.daemon_log == state_home / "server.log"
     assert instance.app_log is None
-    assert instance.pid_file == server_module.DEFAULT_PID_FILE
-    assert instance.daemon_log == server_module.DEFAULT_LOG_FILE
+    assert instance.pid_file == instances_mod.DEFAULT_PID_FILE
+    assert instance.daemon_log == instances_mod.DEFAULT_LOG_FILE
 
 
 def test_named_instance_gets_its_own_state_tree(state_home):
@@ -574,11 +578,10 @@ def _make_other_instance_alive(
     other: server_module.InstancePaths, monkeypatch
 ) -> None:
     """Report *other* as the only running instance, without spawning anything."""
-    monkeypatch.setattr(
-        server_module,
-        "get_alive_pid",
-        lambda pid_file: 4321 if Path(pid_file) == other.pid_file else None,
-    )
+    alive = lambda pid_file: 4321 if Path(pid_file) == other.pid_file else None
+    # the warning path lives in setup, the stop path in lifecycle
+    monkeypatch.setattr(lifecycle_mod, "get_alive_pid", alive)
+    monkeypatch.setattr(setup_mod, "get_alive_pid", alive)
 
 
 def test_start_warns_when_a_running_instance_shares_the_app_log(
@@ -999,9 +1002,7 @@ def test_foreground_start_releases_the_lock_before_serving(state_home, monkeypat
             seen["pid_published"] = read_pid_file(instance.pid_file)
             return 0
 
-    monkeypatch.setattr(
-        server_module.subprocess, "Popen", lambda cmd, **kwargs: FakeProc()
-    )
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: FakeProc())
 
     assert (
         ServerCommand.run(["start", "--foreground", "-i", "dev", "--no-port-check"])
@@ -1437,7 +1438,7 @@ def test_save_config_failure_does_not_stop_the_server(
     instance = _instance("dev")
     instance.ensure_dir()
     monkeypatch.setattr(
-        server_module,
+        setup_mod,
         "update_config_env",
         lambda path, values: (_ for _ in ()).throw(OSError("read-only")),
     )

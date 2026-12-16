@@ -13,6 +13,7 @@ import errno
 import io
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -22,6 +23,11 @@ from types import SimpleNamespace
 import pytest
 
 from llm_router_cli.cli.commands import server as server_module
+from llm_router_cli.cli.commands.server import instances as instances_mod
+from llm_router_cli.cli.commands.server import lifecycle as lifecycle_mod
+from llm_router_cli.cli.commands.server import logtail as logtail_mod
+from llm_router_cli.cli.commands.server import proctree as proctree_mod
+from llm_router_cli.cli.commands.server import setup as setup_mod
 from llm_router_cli.cli.commands.server import (
     InstancePaths,
     RotatingLogFollower,
@@ -50,9 +56,9 @@ def _restore_env():
 @pytest.fixture
 def state_home(tmp_path, monkeypatch):
     """Keep every instance's state inside *tmp_path* (same as the CLI tests)."""
-    monkeypatch.setattr(server_module, "_STATE_DIR", tmp_path)
-    monkeypatch.setattr(server_module, "DEFAULT_PID_FILE", tmp_path / "server.pid")
-    monkeypatch.setattr(server_module, "DEFAULT_LOG_FILE", tmp_path / "server.log")
+    monkeypatch.setattr(instances_mod, "_STATE_DIR", tmp_path)
+    monkeypatch.setattr(instances_mod, "DEFAULT_PID_FILE", tmp_path / "server.pid")
+    monkeypatch.setattr(instances_mod, "DEFAULT_LOG_FILE", tmp_path / "server.log")
     monkeypatch.delenv(server_module.INSTANCE_ENV_VAR, raising=False)
     return tmp_path
 
@@ -173,7 +179,7 @@ class TestPortProbe:
             SO_REUSEADDR=2,
             socket=lambda *args: _Busy(),
         )
-        monkeypatch.setattr(server_module, "socket", fake)
+        monkeypatch.setattr(instances_mod, "socket", fake)
         assert server_module.check_port_free("127.0.0.1", 8000) is None
 
 
@@ -257,7 +263,7 @@ class TestProcReaders:
             def read_text(self, encoding=None, errors=None):
                 raise OSError("gone")
 
-        monkeypatch.setattr(server_module, "Path", _OSErrorPath)
+        monkeypatch.setattr(proctree_mod, "Path", _OSErrorPath)
         assert server_module._proc_stat_tail(1) is None
         assert server_module._proc_ppid(1) is None
         assert server_module._proc_start_ticks(1) is None
@@ -270,7 +276,7 @@ class TestProcReaders:
             def read_text(self, encoding=None, errors=None):
                 return "4242 no closing paren here\n"
 
-        monkeypatch.setattr(server_module, "Path", _NoParenPath)
+        monkeypatch.setattr(proctree_mod, "Path", _NoParenPath)
         assert server_module._proc_stat_tail(4242) is None
         assert server_module._proc_state(4242) is None
 
@@ -298,7 +304,7 @@ class TestProcReaders:
                 def read_text(self, encoding=None, errors=None):
                     return stat_text
 
-            monkeypatch.setattr(server_module, "Path", _TextPath)
+            monkeypatch.setattr(proctree_mod, "Path", _TextPath)
             assert server_module._proc_ppid(1) == ppid
             assert server_module._proc_start_ticks(1) == ticks
 
@@ -306,13 +312,13 @@ class TestProcReaders:
         def boom(path):
             raise OSError("no /proc")
 
-        monkeypatch.setattr(server_module.os, "listdir", boom)
+        monkeypatch.setattr(os, "listdir", boom)
         assert server_module._children_by_ppid(1) == []
         assert server_module._direct_children(1) == []
 
     def test_process_tree_collects_descendants(self, monkeypatch):
         monkeypatch.setattr(
-            server_module,
+            proctree_mod,
             "_direct_children",
             lambda pid: [7777, 7777] if pid == os.getpid() else [],
         )
@@ -326,7 +332,7 @@ class TestProcReaders:
             if sig != 0:
                 sent.append((pid, sig))
 
-        monkeypatch.setattr(server_module.os, "kill", fake_kill)
+        monkeypatch.setattr(os, "kill", fake_kill)
         server_module._signal_tracked(TrackedPid(os.getpid(), None), 9)
         assert sent == [(os.getpid(), 9)]
         # a captured pid that already left: never signalled
@@ -334,16 +340,14 @@ class TestProcReaders:
         assert sent == [(os.getpid(), 9)]
 
     def test_children_scan_appends_when_a_parent_matches(self, monkeypatch):
+        monkeypatch.setattr(os, "listdir", lambda path: ["1", "7777", "not-a-pid"])
         monkeypatch.setattr(
-            server_module.os, "listdir", lambda path: ["1", "7777", "not-a-pid"]
-        )
-        monkeypatch.setattr(
-            server_module, "_proc_ppid", lambda pid: 1 if pid == 7777 else None
+            proctree_mod, "_proc_ppid", lambda pid: 1 if pid == 7777 else None
         )
         assert server_module._children_by_ppid(1) == [7777]
 
     def test_direct_children_reads_the_task_source(self, monkeypatch):
-        monkeypatch.setattr(server_module.os, "listdir", lambda path: ["1234"])
+        monkeypatch.setattr(os, "listdir", lambda path: ["1234"])
 
         class _ChildrenPath:
             def __init__(self, raw):
@@ -352,13 +356,13 @@ class TestProcReaders:
             def read_text(self, encoding=None):
                 return "5555 6666 not-a-pid\n"
 
-        monkeypatch.setattr(server_module, "Path", _ChildrenPath)
+        monkeypatch.setattr(proctree_mod, "Path", _ChildrenPath)
         assert server_module._direct_children(4242) == [5555, 6666]
 
     def test_direct_children_falls_back_when_the_source_is_unreadable(
         self, monkeypatch
     ):
-        monkeypatch.setattr(server_module.os, "listdir", lambda path: ["1234"])
+        monkeypatch.setattr(os, "listdir", lambda path: ["1234"])
 
         class _ClosedPath:
             def __init__(self, raw):
@@ -367,12 +371,12 @@ class TestProcReaders:
             def read_text(self, encoding=None, errors=None):
                 raise OSError("unreadable")
 
-        monkeypatch.setattr(server_module, "Path", _ClosedPath)
+        monkeypatch.setattr(proctree_mod, "Path", _ClosedPath)
         assert server_module._direct_children(4242) == []
 
     def test_teardown_probes_settle_on_gone(self, monkeypatch):
-        monkeypatch.setattr(server_module.time, "sleep", lambda seconds: None)
-        monkeypatch.setattr(server_module, "_proc_state", lambda pid: None)
+        monkeypatch.setattr(time, "sleep", lambda seconds: None)
+        monkeypatch.setattr(proctree_mod, "_proc_state", lambda pid: None)
         # three unreadable probes in a row: counted as gone
         assert server_module._has_exited(4242) is True
 
@@ -380,7 +384,7 @@ class TestProcReaders:
         def boom(pid, sig):
             raise PermissionError
 
-        monkeypatch.setattr(server_module.os, "kill", boom)
+        monkeypatch.setattr(os, "kill", boom)
         assert server_module.pid_alive(4242) is True
 
     def test_wait_for_pid_gives_up_on_a_missing_file(self, tmp_path):
@@ -446,7 +450,7 @@ class TestRotatingFollowerEdges:
         assert follower.read_lines() == []  # open(dir) is an OSError
 
     def test_colorize_without_a_color_table(self, monkeypatch):
-        monkeypatch.setattr(server_module, "_ANSI_COLORS", {})
+        monkeypatch.setattr(logtail_mod, "_ANSI_COLORS", {})
         assert server_module.colorize_line("2026 INFO hello", "always") == (
             "2026 INFO hello"
         )
@@ -458,12 +462,10 @@ class TestDaemonForks:
         _patch_build_record(monkeypatch)
         forks = iter([0, 1])
         exits = []
-        monkeypatch.setattr(
-            server_module.os, "_exit", lambda code: exits.append(code)
-        )
-        monkeypatch.setattr(server_module.os, "fork", lambda: next(forks))
-        monkeypatch.setattr(server_module.os, "setsid", lambda: None)
-        monkeypatch.setattr(server_module.os, "execvpe", lambda *args: None)
+        monkeypatch.setattr(os, "_exit", lambda code: exits.append(code))
+        monkeypatch.setattr(os, "fork", lambda: next(forks))
+        monkeypatch.setattr(os, "setsid", lambda: None)
+        monkeypatch.setattr(os, "execvpe", lambda *args: None)
         with _RealStreams(tmp_path):
             saved = [os.dup(fd) for fd in (0, 1, 2)]
             try:
@@ -487,7 +489,7 @@ class TestDaemonForks:
     def test_parent_reports_the_published_pid(self, tmp_path, monkeypatch):
         inst = _instance_paths(tmp_path)
         _patch_build_record(monkeypatch)
-        monkeypatch.setattr(server_module.os, "fork", lambda: 1)
+        monkeypatch.setattr(os, "fork", lambda: 1)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         code = ServerCommand._run_daemon(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
@@ -498,9 +500,9 @@ class TestDaemonForks:
         inst = _instance_paths(tmp_path)
         _patch_build_record(monkeypatch)
         dead = _spawn_dead_pid()
-        monkeypatch.setattr(server_module.os, "fork", lambda: 1)
-        monkeypatch.setattr(server_module, "_wait_for_pid", lambda path: dead)
-        monkeypatch.setattr(server_module, "_wait_gone", lambda pid, timeout: True)
+        monkeypatch.setattr(os, "fork", lambda: 1)
+        monkeypatch.setattr(lifecycle_mod, "_wait_for_pid", lambda path: dead)
+        monkeypatch.setattr(lifecycle_mod, "_wait_gone", lambda pid, timeout: True)
         # the run record's directory is gone by cleanup time: the unlink
         # fails and the failure is swallowed
         calls = {"n": 0}
@@ -511,7 +513,7 @@ class TestDaemonForks:
                 return run_file_for(pid_file)
             return tmp_path / "gone" / "r.json"
 
-        monkeypatch.setattr(server_module, "run_file_for", flaky_run_file)
+        monkeypatch.setattr(lifecycle_mod, "run_file_for", flaky_run_file)
         code = ServerCommand._run_daemon(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
@@ -524,8 +526,8 @@ class TestDaemonForks:
         inst = _instance_paths(tmp_path)
         _patch_build_record(monkeypatch)
         inst.daemon_log.write_text("boom at import\n", encoding="utf-8")
-        monkeypatch.setattr(server_module.os, "fork", lambda: 1)
-        monkeypatch.setattr(server_module, "_wait_for_pid", lambda path: None)
+        monkeypatch.setattr(os, "fork", lambda: 1)
+        monkeypatch.setattr(lifecycle_mod, "_wait_for_pid", lambda path: None)
         code = ServerCommand._run_daemon(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
@@ -541,9 +543,7 @@ class TestDaemonForks:
             def wait(self):
                 return 3
 
-        monkeypatch.setattr(
-            server_module.subprocess, "Popen", lambda cmd: _FakeProc()
-        )
+        monkeypatch.setattr(subprocess, "Popen", lambda cmd: _FakeProc())
         # the run record is written next to the PID file, but by cleanup
         # time the record path points into a vanished directory: the unlink
         # fails and the failure is swallowed
@@ -555,7 +555,7 @@ class TestDaemonForks:
                 return run_file_for(pid_file)
             return tmp_path / "gone" / "r.json"
 
-        monkeypatch.setattr(server_module, "run_file_for", flaky_run_file)
+        monkeypatch.setattr(lifecycle_mod, "run_file_for", flaky_run_file)
         code = ServerCommand._run_foreground(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
@@ -571,9 +571,9 @@ class TestStopPaths:
     def test_forced_kill_race_still_stops(self, tmp_path, monkeypatch):
         inst = _instance_paths(tmp_path)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        monkeypatch.setattr(server_module.os, "kill", _kill_fake())
+        monkeypatch.setattr(os, "kill", _kill_fake())
         monkeypatch.setattr(
-            server_module, "_wait_tracked_gone", lambda procs, timeout: True
+            lifecycle_mod, "_wait_tracked_gone", lambda procs, timeout: True
         )
         assert ServerCommand._stop_instance(inst.pid_file, force=True) == 0
         assert not inst.pid_file.exists()
@@ -581,22 +581,26 @@ class TestStopPaths:
     def test_forced_survivors_are_named(self, tmp_path, monkeypatch):
         inst = _instance_paths(tmp_path)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        monkeypatch.setattr(server_module.os, "kill", _kill_fake())
+        monkeypatch.setattr(os, "kill", _kill_fake())
         monkeypatch.setattr(
-            server_module, "_wait_tracked_gone", lambda procs, timeout: False
+            lifecycle_mod, "_wait_tracked_gone", lambda procs, timeout: False
         )
         assert ServerCommand._stop_instance(inst.pid_file, force=True) == 1
 
     def test_term_race_falls_through_to_success(self, tmp_path, monkeypatch):
         inst = _instance_paths(tmp_path)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        monkeypatch.setattr(server_module.os, "kill", _kill_fake())
+        monkeypatch.setattr(os, "kill", _kill_fake())
         monkeypatch.setattr(
             ServerCommand,
             "_wait_master_gone",
             classmethod(lambda cls, pid, timeout: {}),
         )
-        monkeypatch.setattr(server_module, "_has_exited", lambda pid: True)
+        # The master-exit check is resolved in both modules now: lifecycle
+        # calls it directly, and proctree's TrackedPid.still_same() calls its
+        # own copy for every captured child.
+        monkeypatch.setattr(lifecycle_mod, "_has_exited", lambda pid: True)
+        monkeypatch.setattr(proctree_mod, "_has_exited", lambda pid: True)
         assert ServerCommand._stop_instance(inst.pid_file, force=False) == 0
 
     def test_stop_all_names_the_stoppers_and_the_failures(
@@ -604,18 +608,18 @@ class TestStopPaths:
     ):
         inst = _instance_paths(tmp_path)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        monkeypatch.setattr(server_module, "discover_instances", lambda: [inst])
+        monkeypatch.setattr(lifecycle_mod, "discover_instances", lambda: [inst])
         monkeypatch.setattr(
             ServerCommand, "_stop_instance", lambda pid_file, force: 1
         )
         assert ServerCommand._stop_all(argparse.Namespace(force=False)) == 1
 
     def test_stop_all_without_instances(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(server_module, "discover_instances", lambda: [])
+        monkeypatch.setattr(lifecycle_mod, "discover_instances", lambda: [])
         assert ServerCommand._stop_all(argparse.Namespace(force=False)) == 1
 
     def test_stop_with_all_forwards(self, state_home, monkeypatch):
-        monkeypatch.setattr(server_module, "discover_instances", lambda: [])
+        monkeypatch.setattr(lifecycle_mod, "discover_instances", lambda: [])
         args = argparse.Namespace(
             all=True, instance=None, pid_file=None, force=False
         )
@@ -674,13 +678,13 @@ class TestStartPreflight:
         other.pid_file.parent.mkdir(parents=True, exist_ok=True)
         other.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         write_run_file(other.run_file, {"app_log_file": str(shared)})
-        monkeypatch.setattr(server_module, "discover_instances", lambda: [other])
+        monkeypatch.setattr(setup_mod, "discover_instances", lambda: [other])
         ServerCommand._warn_shared_app_log(mine, str(shared))
         # a sibling without a run record is simply skipped
         lonely = _instance_paths(tmp_path, name="team-c")
         lonely.pid_file.parent.mkdir(parents=True, exist_ok=True)
         lonely.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        monkeypatch.setattr(server_module, "discover_instances", lambda: [lonely])
+        monkeypatch.setattr(setup_mod, "discover_instances", lambda: [lonely])
         ServerCommand._warn_shared_app_log(mine, str(shared))
 
     def test_save_config_skips_unsavable_and_survives_failures(
@@ -706,7 +710,7 @@ class TestStartPreflight:
             ),
         )
         monkeypatch.setattr(
-            server_module,
+            setup_mod,
             "format_env_value",
             lambda value: None if value == "DEBUG" else value,
         )
@@ -717,14 +721,14 @@ class TestStartPreflight:
 
         # a setting that is already stored counts as unchanged while the
         # new one lands: both halves of the report print
-        monkeypatch.setattr(server_module, "format_env_value", lambda value: value)
+        monkeypatch.setattr(setup_mod, "format_env_value", lambda value: value)
         ServerCommand._save_config(argparse.Namespace(), inst)
 
         # the write itself fails: a warning, never a failed start
         def boom(path, values):
             raise OSError("disk full")
 
-        monkeypatch.setattr(server_module, "update_config_env", boom)
+        monkeypatch.setattr(setup_mod, "update_config_env", boom)
         ServerCommand._save_config(argparse.Namespace(), inst)
 
 
@@ -746,20 +750,16 @@ class TestStartDispatch:
 class TestReloadAndStatus:
     def test_graceful_sighup_paths(self, monkeypatch):
         sent = []
-        monkeypatch.setattr(
-            server_module.os, "kill", lambda pid, sig: sent.append(sig)
-        )
+        monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(sig))
         assert ServerCommand._reload_graceful(4242) == 0
         assert sent == [server_module.signal.SIGHUP]
-        monkeypatch.setattr(
-            server_module.os, "kill", _kill_fake(signal_raises=ProcessLookupError)
-        )
+        monkeypatch.setattr(os, "kill", _kill_fake(signal_raises=ProcessLookupError))
         assert ServerCommand._reload_graceful(4242) == 1
 
     def test_graceful_reload_of_a_running_server(self, state_home, monkeypatch):
         pid_file = state_home / "server.pid"
         pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        monkeypatch.setattr(server_module.os, "kill", lambda pid, sig: None)
+        monkeypatch.setattr(os, "kill", lambda pid, sig: None)
         args = argparse.Namespace(instance=None, pid_file=None, graceful=True)
         assert ServerCommand._reload(args) == 0
 
@@ -857,7 +857,7 @@ class TestServerLogCommand:
                 raise KeyboardInterrupt
 
         monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(server_module.time, "sleep", fake_sleep)
+        monkeypatch.setattr(time, "sleep", fake_sleep)
         try:
             assert ServerCommand._log(args) == 0
         finally:

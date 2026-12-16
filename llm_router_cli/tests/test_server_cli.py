@@ -26,6 +26,9 @@ import pytest
 
 from llm_router_cli.cli import main
 from llm_router_cli.cli.commands import server as server_module
+from llm_router_cli.cli.commands.server import instances as instances_mod
+from llm_router_cli.cli.commands.server import lifecycle as lifecycle_mod
+from llm_router_cli.cli.commands.server import setup as setup_mod
 from llm_router_cli.cli.commands.server import (
     RotatingLogFollower,
     ServerCommand,
@@ -60,9 +63,9 @@ def _restore_env():
 @pytest.fixture
 def state_home(tmp_path, monkeypatch):
     """Keep every instance's state inside *tmp_path*."""
-    monkeypatch.setattr(server_module, "_STATE_DIR", tmp_path)
-    monkeypatch.setattr(server_module, "DEFAULT_PID_FILE", tmp_path / "server.pid")
-    monkeypatch.setattr(server_module, "DEFAULT_LOG_FILE", tmp_path / "server.log")
+    monkeypatch.setattr(instances_mod, "_STATE_DIR", tmp_path)
+    monkeypatch.setattr(instances_mod, "DEFAULT_PID_FILE", tmp_path / "server.pid")
+    monkeypatch.setattr(instances_mod, "DEFAULT_LOG_FILE", tmp_path / "server.log")
     monkeypatch.delenv(server_module.INSTANCE_ENV_VAR, raising=False)
     return tmp_path
 
@@ -500,8 +503,8 @@ def test_start_applies_overrides_beating_shell_env(monkeypatch, tmp_path, capsys
         captured["env"] = dict(os.environ)
         return FakeProc()
 
-    monkeypatch.setattr(server_module.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(server_module, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(setup_mod, "check_port_free", lambda host, port: None)
     # Shell env value that the CLI flag must beat.
     monkeypatch.setenv("LLM_ROUTER_DEFAULT_EP_LANGUAGE", "pl")
     monkeypatch.setenv("LLM_ROUTER_BALANCE_STRATEGY", "balanced")
@@ -562,8 +565,8 @@ def test_start_foreground_writes_and_cleans_pid_file(monkeypatch, tmp_path, caps
         assert record["log_file"] == str(Path.cwd() / "tutaj-llm-router.log")
         return FakeProc()
 
-    monkeypatch.setattr(server_module.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(server_module, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(setup_mod, "check_port_free", lambda host, port: None)
     monkeypatch.setenv("LLM_ROUTER_LOG_FILENAME", "tutaj-llm-router.log")
     rc = ServerCommand.run(["start", "--foreground", "--pid-file", str(pid_file)])
     assert rc == 0
@@ -592,11 +595,11 @@ def test_start_log_file_defaults_to_home_when_env_unset(
     def fake_popen(cmd, **kwargs):
         record = server_module.read_run_file(server_module.run_file_for(pid_file))
         assert record is not None
-        assert record["log_file"] == str(server_module.DEFAULT_LOG_FILE)
+        assert record["log_file"] == str(instances_mod.DEFAULT_LOG_FILE)
         return FakeProc()
 
-    monkeypatch.setattr(server_module.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(server_module, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(setup_mod, "check_port_free", lambda host, port: None)
     monkeypatch.delenv("LLM_ROUTER_LOG_FILENAME", raising=False)
     rc = ServerCommand.run(["start", "--foreground", "--pid-file", str(pid_file)])
     assert rc == 0
@@ -619,8 +622,8 @@ def test_start_explicit_log_file_beats_env(monkeypatch, tmp_path, capsys):
         assert record["log_file"] == str(log_file)
         return FakeProc()
 
-    monkeypatch.setattr(server_module.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(server_module, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(setup_mod, "check_port_free", lambda host, port: None)
     monkeypatch.setenv("LLM_ROUTER_LOG_FILENAME", "tutaj-llm-router.log")
     rc = ServerCommand.run(
         [
@@ -647,11 +650,11 @@ def test_start_foreground_propagates_exit_code_and_cleans_up(
             return 3
 
     monkeypatch.setattr(
-        server_module.subprocess,
+        subprocess,
         "Popen",
         lambda cmd, **kwargs: FakeProc(),
     )
-    monkeypatch.setattr(server_module, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(setup_mod, "check_port_free", lambda host, port: None)
     rc = ServerCommand.run(["start", "--foreground", "--pid-file", str(pid_file)])
     assert rc == 3
     assert not pid_file.exists()
@@ -738,7 +741,7 @@ def test_stop_waits_for_the_worker_processes(pid_file, tmp_path, capsys):
 def test_stop_sigkills_workers_that_ignore_sigterm(
     pid_file, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(server_module, "_WORKER_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(lifecycle_mod, "_WORKER_GRACE_SECONDS", 0.5)
     master, worker = _spawn_master_with_worker(tmp_path, worker_traps_term=True)
     write_pid_file(pid_file, master)
 
@@ -758,7 +761,7 @@ def test_stop_treats_an_unreaped_zombie_as_stopped(pid_file, monkeypatch, capsys
     standing in for a launcher that backgrounds the server and leaves it
     unreaped: the master would answer ``kill(pid, 0)`` forever otherwise.
     """
-    monkeypatch.setattr(server_module, "_STOP_GRACE_SECONDS", 10)
+    monkeypatch.setattr(lifecycle_mod, "_STOP_GRACE_SECONDS", 10)
     proc = subprocess.Popen(["sleep", "300"])
     write_pid_file(pid_file, proc.pid)
 
@@ -792,7 +795,7 @@ def test_stop_keeps_the_state_files_when_a_worker_survives(
     pid_file, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setattr(
-        server_module, "_wait_tracked_gone", lambda processes, timeout: False
+        lifecycle_mod, "_wait_tracked_gone", lambda processes, timeout: False
     )
     master, worker = _spawn_master_with_worker(tmp_path, worker_traps_term=True)
     write_pid_file(pid_file, master)
@@ -917,7 +920,7 @@ def test_reload_missing_pid_file(pid_file, capsys):
 def test_reload_aborts_when_the_server_refuses_to_stop(
     pid_file, tmp_path, monkeypatch, capsys
 ):
-    monkeypatch.setattr(server_module, "_STOP_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(lifecycle_mod, "_STOP_GRACE_SECONDS", 0.2)
     seen: dict = {}
     monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
     # The marker is written *after* the trap is installed, so the reload can
@@ -1081,7 +1084,7 @@ def test_reload_aborts_when_a_worker_survives_the_stop(
     pid_file, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setattr(
-        server_module, "_wait_tracked_gone", lambda processes, timeout: False
+        lifecycle_mod, "_wait_tracked_gone", lambda processes, timeout: False
     )
     seen: dict = {}
     monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
@@ -1229,10 +1232,8 @@ def test_foreground_run_leaves_a_successor_pid_file_alone(
             write_pid_file(pid_file, 9999)
             return 0
 
-    monkeypatch.setattr(
-        server_module.subprocess, "Popen", lambda cmd, **kwargs: FakeProc()
-    )
-    monkeypatch.setattr(server_module, "check_port_free", lambda host, port: None)
+    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: FakeProc())
+    monkeypatch.setattr(setup_mod, "check_port_free", lambda host, port: None)
     rc = ServerCommand.run(["start", "--foreground", "--pid-file", str(pid_file)])
 
     assert rc == 0
@@ -2099,7 +2100,7 @@ def test_paint_toggles_ansi():
 def test_resolve_color_modes(monkeypatch):
     assert _resolve_color("always") is True
     assert _resolve_color("never") is False
-    monkeypatch.setattr(server_module.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     assert _resolve_color("auto") is True
-    monkeypatch.setattr(server_module.sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     assert _resolve_color("auto") is False
