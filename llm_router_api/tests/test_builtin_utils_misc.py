@@ -206,3 +206,60 @@ class TestGetChoicesFromResponse:
         j, choices, assistant = _MyTextsEP._get_choices_from_response(resp)
         assert choices == []
         assert assistant == ""
+
+
+class TestTextQuestionHelpers:
+    def test_base_build_results_is_not_implemented(self):
+        ep = _MyTextsEP()
+        with pytest.raises(NotImplementedError):
+            TextListUtilityEndpoint._build_results(ep, ["a"], ["content"])
+
+    def _questions_ep(self):
+        from llm_router_api.endpoints.builtin.builtin_utils import (
+            GenerateQuestions,
+        )
+
+        return GenerateQuestions()
+
+    def test_split_with_question_mark_strips_enumeration(self):
+        """A numbered multi-question blob is split on '?' with enumerations dropped."""
+        out = self._questions_ep()._prepare_proper_question_str(
+            [["1. A? 2. B?", ""]], split_with_question_mark=True
+        )
+        assert out == [["A?", "B?"]]
+
+    def test_remove_enumeration_from_numbered_question(self):
+        ep = self._questions_ep()
+        assert ep._remove_enumeration_from_question("1. hello") == " hello"
+
+    def test_remove_enumeration_keeps_non_numeric_prefix(self):
+        """``abc. hello`` is not a numbered question — it passes through unchanged."""
+        ep = self._questions_ep()
+        assert ep._remove_enumeration_from_question("abc. hello") == "abc. hello"
+
+
+class TestRewriteQueryResponse:
+    def test_empty_answer_raises(self):
+        from unittest import mock
+
+        from llm_router_api.endpoints.builtin.builtin_utils import RewriteQuery
+
+        rw = RewriteQuery()
+        with mock.patch.object(
+            rw, "_get_choices_from_response", return_value=("", "", "  ")
+        ):
+            with pytest.raises(ValueError, match="empty rewritten query"):
+                rw._prepare_response_function(response=mock.Mock())
+
+    def test_answer_becomes_rewritten_query(self):
+        from unittest import mock
+
+        from llm_router_api.endpoints.builtin.builtin_utils import RewriteQuery
+
+        rw = RewriteQuery()
+        with mock.patch.object(
+            rw, "_get_choices_from_response", return_value=("", "", "  query  ")
+        ):
+            result = rw._prepare_response_function(response=mock.Mock())
+        assert result["rewritten_query"] == "query"
+        assert "generation_time" in result

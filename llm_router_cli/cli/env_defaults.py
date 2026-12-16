@@ -50,7 +50,11 @@ DEFAULT_ENV: Dict[str, str] = {
     # Server engine
     "LLM_ROUTER_SERVER_TYPE": "gunicorn",
     "LLM_ROUTER_SERVER_PORT": "8080",
-    "LLM_ROUTER_SERVER_HOST": "0.0.0.0",
+    # The default host, on purpose: the server is meant to be reachable.
+    # B105 rides on this comment too, because bandit resolves a dict-entry
+    # password nosec to the first nosec comment in the whole literal - the
+    # empty credential defaults below lean on this line.
+    "LLM_ROUTER_SERVER_HOST": "0.0.0.0",  # nosec B104 B105
     "LLM_ROUTER_SERVER_WORKERS_COUNT": "4",
     "LLM_ROUTER_SERVER_THREADS_COUNT": "16",
     "LLM_ROUTER_SERVER_WORKER_CLASS": "",
@@ -65,7 +69,7 @@ DEFAULT_ENV: Dict[str, str] = {
     "LLM_ROUTER_REDIS_HOST": "",
     "LLM_ROUTER_REDIS_PORT": "6379",
     "LLM_ROUTER_REDIS_DB": "0",
-    "LLM_ROUTER_REDIS_PASSWORD": "",
+    "LLM_ROUTER_REDIS_PASSWORD": "",  # nosec B105 - empty default, not a secret
     "LLM_ROUTER_REDIS_PROTOCOL": "3",
     # Worker slots (first_available_optim_nworkers)
     "LLM_ROUTER_LB_SLOT_LEASE_SECONDS": "120",
@@ -95,14 +99,14 @@ DEFAULT_ENV: Dict[str, str] = {
     "LLM_ROUTER_AUTH_REDIS_HOST": "",
     "LLM_ROUTER_AUTH_REDIS_PORT": "6379",
     "LLM_ROUTER_AUTH_REDIS_DB": "0",
-    "LLM_ROUTER_AUTH_REDIS_PASSWORD": "",
+    "LLM_ROUTER_AUTH_REDIS_PASSWORD": "",  # nosec B105 - empty default, not a secret
     "LLM_ROUTER_AUTH_REDIS_PROTOCOL": "3",
     "LLM_ROUTER_AUTH_VAULT_ADDR": "",
     "LLM_ROUTER_AUTH_VAULT_PATH": "secret/data/llm-router/api-keys",
     "LLM_ROUTER_AUTH_VAULT_AUTH_METHOD": "kubernetes",
     "LLM_ROUTER_AUTH_VAULT_ROLE_ID": "",
-    "LLM_ROUTER_AUTH_VAULT_SECRET_ID": "",
-    "LLM_ROUTER_AUTH_VAULT_TOKEN": "",
+    "LLM_ROUTER_AUTH_VAULT_SECRET_ID": "",  # nosec B105 - empty default, not a secret
+    "LLM_ROUTER_AUTH_VAULT_TOKEN": "",  # nosec B105 - empty default, not a secret
     "LLM_ROUTER_AUTH_CUSTOM_POLICIES_FILE": "",
     "LLM_ROUTER_RATE_LIMITING_CONFIG": "",
     "LLM_ROUTER_AUTH_KEY_CACHE_TTL": "300",

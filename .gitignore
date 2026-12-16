@@ -215,7 +215,12 @@ __gpg/
 # in case a run is interrupted)
 .lock-input.tmp.in
 .lock-body.tmp.txt
-resources/keys/
+# The auditor's GPG home: its keyring, trustdb and the private keys are
+# machine state — but the PUBLIC key the auditor storage imports at init is
+# a repo default (llm_router_api/core/auditor/log_storage/gpg.py points at
+# it), so it is tracked; every deployment generates its own pair.
+resources/keys/*
+!resources/keys/llm-router-auditor-pub.asc
 local-https/
 /logs/prometheus_multiproc/gauge_all_3054639.db
 

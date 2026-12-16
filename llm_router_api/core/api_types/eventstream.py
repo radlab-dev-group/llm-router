@@ -345,7 +345,5 @@ def iter_events(
     """
     decoder = AwsEventStreamDecoder()
     for chunk in chunks:
-        for event in decoder.feed(chunk):
-            yield event
-    for event in decoder.feed(None):
-        yield event
+        yield from decoder.feed(chunk)
+    yield from decoder.feed(None)

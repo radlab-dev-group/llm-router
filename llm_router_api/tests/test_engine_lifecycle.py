@@ -182,3 +182,97 @@ class TestAtexit:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class _StubAuthMetrics:
+    """Same story one level down: no auth-timeseries in the global registry."""
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+
+class _StubPrometheusMetrics:
+    """Stands in for the real one: the point here is the engine wiring, and
+    the real collector would register ``http_requests`` in the process-wide
+    default registry, colliding with ``test_prometheus_metrics.py``."""
+
+    def __init__(self, app=None, **kwargs):
+        self.app = app
+
+    def register_metrics_ep(self):
+        pass
+
+
+class _EmptyAutoLoader:
+    """Auto loader that discovers nothing — registration must fail loudly."""
+
+    def __init__(self, **kwargs):
+        pass
+
+    def discover_classes_in_package(self, package):
+        return []
+
+    def instantiate_with_defaults(self, classes):
+        return None
+
+
+class TestPrepareFlaskAppEdges:
+    def test_no_endpoints_found_wraps_the_failure(self, _stub_engine, monkeypatch):
+        monkeypatch.setattr(engine_mod, "EndpointAutoLoader", _EmptyAutoLoader)
+        with pytest.raises(RuntimeError, match="Failed to register endpoints"):
+            _stub_engine.prepare_flask_app()
+
+    def test_full_build_with_auth_and_prometheus(self, monkeypatch):
+        """The whole boot with the two flags on: auth setup + both metric sets."""
+        from pathlib import Path
+
+        import llm_router_api.base.constants as constants_mod
+
+        monkeypatch.setattr(engine_mod, "USE_PROMETHEUS", True)
+        monkeypatch.setattr(engine_mod, "LLM_ROUTER_AUTH_ENABLED", True)
+        monkeypatch.setattr(constants_mod, "LLM_ROUTER_AUTH_ENABLED", True)
+        monkeypatch.setattr(engine_mod, "PrometheusMetrics", _StubPrometheusMetrics)
+        import llm_router_api.core.auth.metrics as auth_metrics_mod
+
+        monkeypatch.setattr(auth_metrics_mod, "AuthMetrics", _StubAuthMetrics)
+        monkeypatch.setattr(
+            engine_mod, "LLMRouterServicesMonitor", lambda **kw: _StubMonitor(**kw)
+        )
+        engine = FlaskEngine(
+            prompts_dir="resources/prompts",
+            models_config_path=str(
+                Path(__file__).resolve().parents[2]
+                / "resources"
+                / "configs"
+                / "models-config.json"
+            ),
+        )
+        app = engine.prepare_flask_app()
+        try:
+            assert engine._auth_enabled is True
+            assert engine._auth_metrics is not None
+            assert engine._router_metrics is not None
+            assert app.extensions["router_metrics"] is engine._router_metrics
+        finally:
+            engine.stop()
+
+
+class TestPrometheusImportFallback:
+    def test_blocked_metrics_import_degrades_to_none(self):
+        """A missing ``llm_router_api.core.metrics`` costs nothing at import."""
+        import importlib
+        import sys
+
+        name = "llm_router_api.core.metrics"
+        missing = object()
+        saved = sys.modules.get(name, missing)
+        sys.modules[name] = None
+        try:
+            reloaded = importlib.reload(engine_mod)
+            assert reloaded.PrometheusMetrics is None
+        finally:
+            if saved is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = saved
+            importlib.reload(engine_mod)

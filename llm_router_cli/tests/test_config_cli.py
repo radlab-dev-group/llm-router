@@ -257,3 +257,147 @@ def test_validate_verbose_logs_the_summary(tmp_path, capsys, caplog):
     assert ConfigCommand.run(["validate", good, bad, "--verbose"]) == 1
     log_text = "\n".join(record.getMessage() for record in caplog.records)
     assert "Validate: 1 file(s) ok, 1 with problems" in log_text
+
+
+# ---- edges ---------------------------------------------------------------
+
+import sys  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from unittest import mock  # noqa: E402
+
+
+def test_health_check_success_and_server_error():
+    resp = mock.Mock(status_code=200)
+    with mock.patch(
+        "llm_router_cli.cli.commands.config.requests.get", return_value=resp
+    ):
+        assert ConfigCommand._health_check("h", 1) is True
+    resp.status_code = 503
+    with mock.patch(
+        "llm_router_cli.cli.commands.config.requests.get", return_value=resp
+    ):
+        assert ConfigCommand._health_check("h", 1) is False
+
+
+def test_get_json_dict_list_and_failure():
+    good = mock.Mock()
+    good.json.return_value = {"data": 1}
+    with mock.patch(
+        "llm_router_cli.cli.commands.config.requests.get", return_value=good
+    ):
+        assert ConfigCommand._get_json("http://x/v1/models") == {"data": 1}
+
+    not_a_dict = mock.Mock()
+    not_a_dict.json.return_value = [1, 2]
+    with mock.patch(
+        "llm_router_cli.cli.commands.config.requests.get",
+        return_value=not_a_dict,
+    ):
+        assert ConfigCommand._get_json("http://x/v1/models") is None
+
+    import requests as requests_mod
+
+    with mock.patch(
+        "llm_router_cli.cli.commands.config.requests.get",
+        side_effect=requests_mod.RequestException("down"),
+    ):
+        assert ConfigCommand._get_json("http://x/v1/models") is None
+
+
+def test_lmstudio_builds_an_openai_response_format(monkeypatch):
+    monkeypatch.setattr(
+        ConfigCommand,
+        "_fetch_openai_style_models",
+        staticmethod(lambda host, port, protocol="http": [{"name": "m1"}]),
+    )
+    group_name, group = ConfigCommand._build_config_for_provider(
+        {
+            "api_type": "lmstudio",
+            "group_name": "lmstudio",
+            "model_name_key": "name",
+            "fetch_type": "openai_style",
+        },
+        "h",
+        1234,
+    )
+    assert group_name == "lmstudio"
+    assert group["m1"]["response_format"] == "openai"
+
+
+def test_accumulate_group_merges_providers_of_one_model():
+    config = {
+        "lmstudio": {
+            "m1": {
+                "providers": [{"api_host": "http://a:1"}],
+                "providers_sleep": [],
+            }
+        }
+    }
+    group = {
+        "m1": {
+            "providers": [{"api_host": "http://b:2"}],
+            "providers_sleep": [],
+        }
+    }
+    ConfigCommand._accumulate_group(config, "lmstudio", group)
+    hosts = [p["api_host"] for p in config["lmstudio"]["m1"]["providers"]]
+    assert hosts == ["http://a:1", "http://b:2"]
+
+
+def test_generate_config_with_a_single_task_runs_sequentially(monkeypatch):
+    provider_def = {
+        "api_type": "lmstudio",
+        "group_name": "lmstudio",
+        "model_name_key": "name",
+    }
+    monkeypatch.setattr(ConfigCommand, "PROVIDER_DEFINITIONS", [provider_def])
+    monkeypatch.setattr(
+        ConfigCommand,
+        "_scan_provider",
+        staticmethod(
+            lambda host, port, protocol, prov, collect_all=False: [
+                {
+                    "m1": {
+                        "providers": [{"api_host": "http://h:1"}],
+                        "providers_sleep": [],
+                    }
+                }
+            ]
+        ),
+    )
+
+    config = ConfigCommand._generate_config([("h", 1, "http")])
+
+    assert "m1" in config["lmstudio"]
+
+
+def test_merge_adds_active_models_missing_from_the_groups(tmp_path):
+    first = _config(
+        tmp_path,
+        {"lmstudio": {"m-real": {"providers": [], "providers_sleep": []}}},
+        name="a.json",
+    )
+    second = _config(
+        tmp_path,
+        {"active_models": {"lmstudio": ["m-active"]}},
+        name="b.json",
+    )
+    out = tmp_path / "merged.json"
+
+    rc = ConfigCommand._do_merge(
+        SimpleNamespace(configs=[first, second], output_config_file=str(out))
+    )
+
+    assert rc == 0
+    merged = json.loads(out.read_text(encoding="utf-8"))
+    active = merged["active_models"]["lmstudio"]
+    assert "m-real" in active and "m-active" in active
+
+
+def test_validate_counts_an_unopenable_file_as_broken(tmp_path, capsys):
+    rc = ConfigCommand._do_validate(
+        SimpleNamespace(configs=[str(tmp_path)], schema=None)
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "broken" in err.lower() or str(tmp_path) in err

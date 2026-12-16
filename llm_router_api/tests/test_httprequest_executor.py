@@ -486,3 +486,110 @@ class TestResponseStatusHook:
                 ep_url="v1", params={}, api_model_provider=provider
             )
         assert out == {"ok": True}
+
+
+class TestStreamResponseDispatchMatch:
+    """The big ``match stream_type`` of ``stream_response`` (no force_text)."""
+
+    @pytest.fixture
+    def executor(self):
+        ep = _DummyEndpoint(method="POST")
+        ex = HttpRequestExecutor(ep)
+        ex._stream_handler = mock.Mock()
+        return ex, ex._stream_handler
+
+    @pytest.mark.parametrize(
+        ("stream_type", "method_name"),
+        [
+            (StreamConversion.OPENAI_TO_OLLAMA, "stream_openai_to_ollama"),
+            (StreamConversion.OLLAMA_TO_OPENAI, "stream_ollama_to_openai"),
+            (StreamConversion.OPENAI_TO_LMSTUDIO, "stream_openai_to_lmstudio"),
+            (StreamConversion.OLLAMA_TO_LMSTUDIO, "stream_ollama_to_lmstudio"),
+            (StreamConversion.LMSTUDIO_PASSTHROUGH, "stream_lmstudio"),
+            (StreamConversion.ANTHROPIC_TO_OPENAI, "stream_anthropic_to_openai"),
+            (StreamConversion.OPENAI_TO_ANTHROPIC, "stream_openai_to_anthropic"),
+            (StreamConversion.ANTHROPIC, "stream_anthropic"),
+            (StreamConversion.VERTEX, "stream_vertex"),
+            (StreamConversion.BEDROCK_TO_OPENAI, "stream_bedrock_to_openai"),
+        ],
+    )
+    def test_each_conversion_picks_its_method(
+        self, executor, stream_type, method_name
+    ):
+        ex, sh = executor
+        ex.stream_response(
+            ep_url="u",
+            params={},
+            api_model_provider=_provider(),
+            stream_type=stream_type,
+        )
+        getattr(sh, method_name).assert_called_once()
+
+    def test_an_unmapped_value_falls_back_to_openai(self, executor):
+        ex, sh = executor
+        ex.stream_response(
+            ep_url="u",
+            params={},
+            api_model_provider=_provider(),
+            stream_type=object(),  # not a StreamConversion at all
+        )
+        sh.stream_openai.assert_called_once()
+
+
+class TestSignedPostPath:
+    def test_signed_body_is_transmitted_once(self):
+        from llm_router_api.core.api_types.dispatcher import ApiTypesDispatcher
+
+        ep = _DummyEndpoint(method="POST")
+        ex = HttpRequestExecutor(ep)
+
+        session = mock.Mock()
+        session.post.return_value = mock.Mock(status_code=200)
+
+        with (
+            mock.patch.object(
+                ApiTypesDispatcher,
+                "signs_payload",
+                staticmethod(lambda api_type: True),
+            ),
+            mock.patch.object(
+                ApiTypesDispatcher,
+                "signed_body",
+                staticmethod(lambda params: b'{"a":1}'),
+            ),
+            mock.patch.object(
+                ApiTypesDispatcher,
+                "sign_request",
+                staticmethod(lambda *args: {"X-Amz-Signature": "sig"}),
+            ),
+            mock.patch(
+                "llm_router_api.endpoints.httprequest.get_http_session",
+                return_value=session,
+            ),
+        ):
+            ex._call_post_with_payload(
+                ep_url="http://host/invocations",
+                params={"a": 1},
+                headers={"X-Amz-Date": "d"},
+                api_model_provider=_provider(api_type="bedrock"),
+            )
+
+        _url, kwargs = session.post.call_args
+        assert kwargs["data"] == b'{"a":1}'
+        assert kwargs["headers"]["Content-Type"] == "application/json"
+        assert kwargs["headers"]["X-Amz-Signature"] == "sig"
+
+
+class TestForEachUserMessageProvider:
+    def test_requires_an_api_model_provider(self):
+        ep = _DummyEndpoint(method="POST")
+        ep._prepare_response_function = lambda *a, **k: None
+        ex = HttpRequestExecutor(ep)
+
+        with pytest.raises(RuntimeError, match="requires an api_model_provider"):
+            ex._call_for_each_user_message(
+                ep_url="u",
+                system_message=None,
+                params={"messages": [{"role": "user", "content": "hi"}]},
+                api_model_provider=None,
+            )

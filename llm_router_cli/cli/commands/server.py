@@ -39,7 +39,7 @@ import re
 import shutil
 import signal
 import socket
-import subprocess
+import subprocess  # nosec B404 - a server launcher shells out by trade
 import sys
 import time
 
@@ -204,13 +204,18 @@ def check_port_free(host: str, port: int) -> Optional[str]:
     before any daemon is spawned, so the second ``start`` fails loudly and
     immediately instead of dying silently in the background.
     """
+    # Bandit B104 twice below: the probe binds to all interfaces on
+    # purpose (that is how a free port is asked for), and the message
+    # text merely echoes the host back.
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        probe.bind((host or "0.0.0.0", int(port)))
+        probe.bind((host or "0.0.0.0", int(port)))  # nosec B104 - the probe bind
     except OSError as exc:
         if getattr(exc, "errno", None) == errno.EADDRINUSE:
-            return f"port {port} is already in use on {host or '0.0.0.0'}"
+            return (
+                f"port {port} is already in use on {host or '0.0.0.0'}"  # nosec B104
+            )
         print(f"Warning: could not verify port availability: {exc}", file=sys.stderr)
         return None
     finally:
@@ -907,7 +912,11 @@ class RotatingLogFollower:
                 return False
             # Same inode but smaller than where we stood: truncated in place.
         try:
-            replacement = open(self._path, "r", encoding="utf-8", errors="replace")
+            # The replacement stays open until the next rotation, so a
+            # ``with`` block would close it the moment it is handed over.
+            replacement = open(  # pylint: disable=consider-using-with
+                self._path, "r", encoding="utf-8", errors="replace"
+            )
         except OSError:
             return False
         self._fh.close()
@@ -1213,7 +1222,10 @@ class ServerCommand(BaseCommand):
             port = int(port_value)
         except (TypeError, ValueError):
             return None
-        host = args.host or os.environ.get("LLM_ROUTER_SERVER_HOST") or "0.0.0.0"
+        # The 0.0.0.0 fallback is the point: the server is meant to be
+        # reachable; B104 flags the literal, not a bind.
+        default_host = "0.0.0.0"  # nosec B104 - by design, see above
+        host = args.host or os.environ.get("LLM_ROUTER_SERVER_HOST") or default_host
         error = check_port_free(host, port)
         if error is None:
             return None
@@ -1823,7 +1835,9 @@ class ServerCommand(BaseCommand):
         # surrounding try/finally (PID + run-record cleanup), so a context
         # manager (which would wait) is wrong here.
         # pylint: disable-next=consider-using-with
-        proc = subprocess.Popen(cmd)
+        proc = subprocess.Popen(
+            cmd
+        )  # nosec B603 - our own argv, not untrusted input
         write_pid_file(pid_file, proc.pid)
         # The lock exists to close the gap between "is it alive?" and "write
         # the PID"; now that the PID is out, holding it would keep the instance
@@ -1939,7 +1953,9 @@ class ServerCommand(BaseCommand):
         # Grandchild: the new daemon process.
         _redirect_stdio(log_file)
         write_pid_file(pid_file, os.getpid())
-        os.execvpe(sys.executable, cmd, os.environ)
+        os.execvpe(
+            sys.executable, cmd, os.environ
+        )  # nosec B606 - re-exec our own argv
         return 127  # pragma: no cover - execvpe never returns
 
     @staticmethod
@@ -2376,7 +2392,10 @@ class ServerCommand(BaseCommand):
         env = cls._env_from_record(record)
         host = env.get("LLM_ROUTER_SERVER_HOST")
         port = env.get("LLM_ROUTER_SERVER_PORT")
-        if host and host not in ("0.0.0.0", "127.0.0.1"):
+        if host and host not in (
+            "0.0.0.0",
+            "127.0.0.1",
+        ):  # nosec B104 - string compare, not a bind
             pieces.append(f"host {host}" + (f":{port}" if port else ""))
         elif port:
             pieces.append(f"port {port}")

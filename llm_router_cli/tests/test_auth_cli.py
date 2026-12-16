@@ -307,7 +307,7 @@ def test_policy_create_persists_across_processes(auth_home, capsys):
     )
     # simulate a fresh process: drop in-process state, keep the file
     builtin._builtin_policies.pop("persisted", None)
-    builtin._cache = None
+    builtin._cache.entry = None
 
     policy = builtin.get_builtin_policy("persisted")
     assert policy is not None
@@ -459,3 +459,167 @@ def test_key_rotate_verbose_logs_key_id_not_key_material(auth_home, caplog):
     assert f"rotate_key('{kid}', 3600)" in log_text
     # key material (plaintext / rotated keys) must never appear in the logs
     assert "sk-llmr-live" not in log_text
+
+
+# ---- edges ---------------------------------------------------------------
+
+import logging  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+from unittest import mock  # noqa: E402
+
+
+def test_make_store_logs_redis_without_the_password(auth_home, caplog):
+    kwargs = {
+        "redis_host": "127.0.0.1",
+        "redis_port": 6379,
+        "redis_db": 0,
+        "redis_password": "sup3rs3cret",
+        "redis_protocol": 3,
+    }
+    args = SimpleNamespace(store="redis")
+    cmd = AuthCommand()
+    with mock.patch.object(
+        AuthCommand, "_auth_redis_kwargs", staticmethod(lambda a: kwargs)
+    ):
+        with mock.patch(
+            "llm_router_api.core.auth.key_store.create_key_store"
+        ) as factory:
+            factory.return_value = (mock.Mock(), None)
+            with caplog.at_level(logging.DEBUG):
+                store = cmd._make_store(args)
+    assert store is not None
+    assert "Redis: 127.0.0.1:6379" in caplog.text
+    assert "sup3rs3cret" not in caplog.text
+
+
+def test_persist_seeds_without_a_store():
+    AuthCommand._persist_seeds(None)
+
+
+def test_parse_presets_rejects_garbage_and_non_lists():
+    assert AuthCommand._parse_presets(b"{oops") is None
+    assert AuthCommand._parse_presets(b'{"name": "x"}') is None
+
+
+def test_read_presets_file_unreadable_path(tmp_path):
+    assert AuthCommand._read_presets_file(tmp_path) is None  # a directory
+
+
+def test_package_presets_unavailable(monkeypatch):
+    with mock.patch("importlib.resources.files", side_effect=ImportError("nope")):
+        assert AuthCommand._package_presets() is None
+
+
+def test_seed_policies_falls_back_to_the_repo_tree(tmp_path, monkeypatch):
+    config_dir = tmp_path / "configs"
+    config_dir.mkdir()
+    fallback_dir = tmp_path / "resources" / "configs"
+    fallback_dir.mkdir(parents=True)
+    (fallback_dir / AuthCommand.PRESET_FILE_NAME).write_bytes(b"[1]")
+    monkeypatch.setattr(AuthCommand, "_package_presets", staticmethod(lambda: None))
+    monkeypatch.chdir(tmp_path)
+
+    AuthCommand._seed_policies(config_dir)
+
+    assert (config_dir / AuthCommand.PRESET_FILE_NAME).read_bytes() == b"[1]"
+
+
+def test_load_presets_from_the_env_path(tmp_path, auth_home, monkeypatch):
+    env_dir = tmp_path / "env"
+    env_dir.mkdir()
+    (env_dir / AuthCommand.PRESET_FILE_NAME).write_text(
+        json.dumps([{"name": "envp", "rpm": 3}]), encoding="utf-8"
+    )
+    monkeypatch.setenv("LLM_ROUTER_RATE_LIMITING_CONFIG", str(env_dir))
+
+    presets = AuthCommand._load_rate_limit_presets()
+
+    assert presets == [{"name": "envp", "rpm": 3}]
+
+
+def test_load_presets_package_then_builtin(auth_home, monkeypatch):
+    monkeypatch.delenv("LLM_ROUTER_RATE_LIMITING_CONFIG", raising=False)
+    monkeypatch.setattr(
+        AuthCommand,
+        "_package_presets",
+        staticmethod(lambda: json.dumps([{"name": "pkg", "rpm": 5}]).encode()),
+    )
+    assert AuthCommand._load_rate_limit_presets() == [{"name": "pkg", "rpm": 5}]
+
+    monkeypatch.setattr(AuthCommand, "_package_presets", staticmethod(lambda: None))
+    assert AuthCommand._load_rate_limit_presets() is (
+        AuthCommand._BUILTIN_RATE_LIMIT_PRESETS
+    )
+
+
+def test_dispatch_unknown_auth_command_shows_help(auth_home, capsys):
+    rc = AuthCommand.dispatch(SimpleNamespace(auth_command="bogus"))
+    assert rc == 1
+    assert "rate-limit" in capsys.readouterr().out
+
+
+def test_key_unknown_command_fails(auth_home):
+    cmd = AuthCommand()
+    assert cmd._handle_key(SimpleNamespace(key_command="bogus")) == 1
+
+
+def test_key_generate_survives_a_chmod_failure(
+    tmp_path, auth_home, monkeypatch, capsys
+):
+    out = tmp_path / "keys" / "k.txt"
+    monkeypatch.setattr(Path, "chmod", mock.Mock(side_effect=OSError("no chmod")))
+    rc = AuthCommand.run(["key", "generate", "--output", str(out)])
+    assert rc == 0
+    assert out.is_file()
+
+
+def test_rotation_cell_marks_a_lapsed_key_as_retired():
+    assert AuthCommand._rotation_cell({"is_active": False}) == "disabled"
+    assert (
+        AuthCommand._rotation_cell(
+            {"is_active": False, "rotated_to": "k2", "grace_until": 1}
+        )
+        == "retired"
+    )
+
+
+def test_key_list_store_error_fails(auth_home, capsys):
+    cmd = AuthCommand()
+    cmd._store_call = lambda *a, **k: (None, None, "boom")
+    assert cmd._key_list(SimpleNamespace(json=False)) == 1
+    assert "Error: boom" in capsys.readouterr().err
+
+
+def test_policy_command_edges(auth_home):
+    cmd = AuthCommand()
+    assert cmd._handle_policy(SimpleNamespace(policy_command=None)) == 1
+    assert cmd._handle_policy(SimpleNamespace(policy_command="bogus")) == 1
+
+
+def test_policy_create_with_a_bad_definition(auth_home, capsys):
+    rc = AuthCommand.run(["policy", "create", "badp", '{"bogus_key": 1}'])
+    assert rc == 1
+    assert "Invalid policy definition" in capsys.readouterr().err
+
+
+def test_rate_limit_command_edges(auth_home):
+    cmd = AuthCommand()
+    assert cmd._handle_rate_limit(SimpleNamespace(rate_limit_command=None)) == 1
+    assert cmd._handle_rate_limit(SimpleNamespace(rate_limit_command="bogus")) == 1
+
+
+def test_rl_list_without_presets(auth_home, capsys, monkeypatch):
+    monkeypatch.setattr(
+        AuthCommand, "_load_rate_limit_presets", staticmethod(lambda: [])
+    )
+    assert AuthCommand.run(["rate-limit", "list"]) == 1
+    assert "No presets found." in capsys.readouterr().out
+
+
+def test_resolve_rate_limit_derives_rpm_from_daily(auth_home, monkeypatch):
+    monkeypatch.setattr(
+        AuthCommand,
+        "_load_rate_limit_presets",
+        staticmethod(lambda: [{"name": "d", "daily_limit": 2880}]),
+    )
+    assert AuthCommand()._resolve_rate_limit_preset("d") == 2

@@ -9,7 +9,7 @@ stream‑handling code easier to test/mocks.
 import requests
 
 from requests import Response
-from typing import Any, Dict, Iterator, Optional, cast
+from typing import Any, Callable, Dict, Iterator, Optional, cast
 
 from llm_router_api.core.http_session import get_http_session, http_timeout
 from llm_router_api.core.model_handler import ApiModel
@@ -250,154 +250,54 @@ class HttpRequestExecutor:
         )
 
         # ----------------------------------------------------------------- #
-        # Dispatch to the appropriate StreamHandler method
+        # Dispatch to the appropriate StreamHandler method — every conversion
+        # takes the same arguments, so the match only picks the method name.
         # ----------------------------------------------------------------- #
         match stream_type:
             case StreamConversion.OLLAMA:
-                return self._stream_handler.stream_ollama(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_ollama"
             case StreamConversion.OPENAI_TO_OLLAMA:
-                return self._stream_handler.stream_openai_to_ollama(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_openai_to_ollama"
             case StreamConversion.OLLAMA_TO_OPENAI:
-                return self._stream_handler.stream_ollama_to_openai(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_ollama_to_openai"
             case StreamConversion.OPENAI_TO_LMSTUDIO:
-                return self._stream_handler.stream_openai_to_lmstudio(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_openai_to_lmstudio"
             case StreamConversion.OLLAMA_TO_LMSTUDIO:
-                return self._stream_handler.stream_ollama_to_lmstudio(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_ollama_to_lmstudio"
+            # LMStudio ↔ LMStudio – the stream format is already
+            # OpenAI-compatible, so the frames forward unchanged.
             case StreamConversion.LMSTUDIO_PASSTHROUGH:
-                # LMStudio ↔ LMStudio – the stream format is already OpenAI‑compatible,
-                # so we can forward it unchanged.
-                return self._stream_handler.stream_lmstudio(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_lmstudio"
             case StreamConversion.ANTHROPIC_TO_OPENAI:
-                return self._stream_handler.stream_anthropic_to_openai(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_anthropic_to_openai"
             case StreamConversion.OPENAI_TO_ANTHROPIC:
-                return self._stream_handler.stream_openai_to_anthropic(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_openai_to_anthropic"
             case StreamConversion.ANTHROPIC:
-                return self._stream_handler.stream_anthropic(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_anthropic"
             case StreamConversion.VERTEX:
-                return self._stream_handler.stream_vertex(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_vertex"
             case StreamConversion.VERTEX_TO_OPENAI:
-                return self._stream_handler.stream_vertex_to_openai(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_vertex_to_openai"
             case StreamConversion.BEDROCK_TO_OPENAI:
-                return self._stream_handler.stream_bedrock_to_openai(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_bedrock_to_openai"
             case StreamConversion.OPENAI | None:
-                return self._stream_handler.stream_openai(
-                    url=full_url,
-                    payload=params,
-                    method=method,
-                    headers=headers,
-                    options=options,
-                    endpoint=self._endpoint,
-                    api_model_provider=api_model_provider,
-                    force_text=force_text,
-                )
+                stream_method_name = "stream_openai"
+            case _:  # unreachable while every enum member is mapped above
+                stream_method_name = "stream_openai"
+
+        stream_method: Callable[..., Iterator[bytes]] = getattr(
+            self._stream_handler, stream_method_name
+        )
+        return stream_method(
+            url=full_url,
+            payload=params,
+            method=method,
+            headers=headers,
+            options=options,
+            endpoint=self._endpoint,
+            api_model_provider=api_model_provider,
+            force_text=force_text,
+        )
 
     # --------------------------------------------------------------------- #
     # Private helpers

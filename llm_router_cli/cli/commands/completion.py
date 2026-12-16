@@ -29,7 +29,7 @@ import argparse
 import sys
 
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Iterable, List, Tuple
+from typing import Any, Callable, ClassVar, Dict, Iterable, List, Optional, Tuple
 
 from llm_router_cli.cli.commands.base import BaseCommand
 
@@ -640,12 +640,31 @@ def _install(shell: str, script: str, target: Path) -> None:
     target.write_text(_install_block(content, shell, script), encoding="utf-8")
 
 
+def _uninjected() -> argparse.ArgumentParser:
+    """
+    Stand-in for the injected parser factory, reached only when
+    ``llm_router_cli.cli`` was never imported (a direct import of this module
+    without going through the package).
+    """
+    raise RuntimeError(
+        "the top-parser builder was never injected — import "
+        "llm_router_cli.cli before using completion"
+    )
+
+
 class CompletionCommand(BaseCommand):
     """Print a shell tab-completion script for ``llm-router``."""
 
     NAME: ClassVar[str] = "completion"
     HELP: ClassVar[str] = "Print a shell tab-completion script (bash/zsh)"
     SUBPARSER_DEST: ClassVar[str] = "completion_command"
+
+    #: The real top-level parser factory, injected by ``llm_router_cli.cli``
+    #: once ``build_parser`` exists — the injection is what keeps this module
+    #: free of an import back into the package (a lazy one closed a cycle).
+    TOP_PARSER_BUILDER: ClassVar[Optional[Callable[[], argparse.ArgumentParser]]] = (
+        None
+    )
 
     BASH_NAME = "bash"
     ZSH_NAME = "zsh"
@@ -681,9 +700,10 @@ class CompletionCommand(BaseCommand):
     @classmethod
     def _top_parser(cls) -> argparse.ArgumentParser:
         """The real top-level parser, so completion cannot drift from the CLI."""
-        from llm_router_cli.cli import build_parser
-
-        return build_parser()
+        builder: Callable[[], argparse.ArgumentParser] = (
+            cls.TOP_PARSER_BUILDER or _uninjected
+        )
+        return builder()
 
     @classmethod
     def dispatch(cls, args: argparse.Namespace) -> int:

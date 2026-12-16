@@ -318,14 +318,16 @@ class GenAIDataAugmentationApp(ConcurrentLLMPipeline):
                 if self.n_samples <= 0
                 else min(len(subset), self.n_samples)
             )
-            sampled = random.sample(subset, n)
+            sampled = random.sample(subset, n)  # nosec B311 - sampling, not crypto
 
             n_ex = (
                 len(subset)
                 if self.samples_as_examples <= 0
                 else min(len(subset), self.samples_as_examples)
             )
-            sampled_for_context = random.sample(subset, n_ex)
+            sampled_for_context = random.sample(
+                subset, n_ex
+            )  # nosec B311 - sampling, not crypto
 
             for row in sampled_for_context:
                 text_ex = str(row[self.text_column_name])

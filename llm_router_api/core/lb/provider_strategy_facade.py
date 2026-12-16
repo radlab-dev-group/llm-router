@@ -22,12 +22,6 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, cast
 
 from rdl_ml_utils.utils.logger import prepare_logger
 
-if TYPE_CHECKING:
-    # RouterMetrics pulls prometheus_client in, and the ValueClass that
-    # library binds at first import must not be decided by this module's
-    # import order — hence the type-only import.
-    from llm_router_api.core.router_metrics import RouterMetrics
-
 from llm_router_api.base.constants import REST_API_LOG_LEVEL
 from llm_router_api.base.constants_base import BalanceStrategies
 
@@ -49,6 +43,12 @@ from llm_router_api.core.lb.strategies.weighted import (
     WeightedStrategy,
     DynamicWeightedStrategy,
 )
+
+if TYPE_CHECKING:
+    # RouterMetrics pulls prometheus_client in, and the ValueClass that
+    # library binds at first import must not be decided by this module's
+    # import order — hence the type-only import.
+    from llm_router_api.core.router_metrics import RouterMetrics
 
 STRATEGIES = {
     BalanceStrategies.BALANCED: LoadBalancedStrategy,

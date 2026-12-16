@@ -165,7 +165,7 @@ class ApiModelConfig:
             Dict[str, Dict]: Mapping of model name to a sanitized configuration dict.
         """
         return {
-            name: {**cfg, "api_token": ""}
+            name: {**cfg, "api_token": ""}  # nosec B105 - the mask itself
             for name, cfg in self.models_configs.items()
         }
 

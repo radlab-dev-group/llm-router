@@ -15,13 +15,30 @@ os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 import pytest  # noqa: E402
 from prometheus_client import CollectorRegistry  # noqa: E402
+from prometheus_client import values as _prom_values  # noqa: E402
 
 import llm_router_api.core.auth.metrics as auth_metrics_module  # noqa: E402
 from llm_router_api.core.auth.metrics import AuthMetrics  # noqa: E402
 
+# In multiprocess mode (``PROMETHEUS_MULTIPROC_DIR`` set) prometheus_client
+# keeps counter values in mmapped files under that directory and caches the
+# file handles process-wide -- so a value recorded by an earlier test leaks
+# into the next one. ``close_all_multiprocess_files`` closes and clears that
+# cache, but it also consumes its own registration list, so the hook is
+# captured once here and can be replayed for every test.
+_MP_VALUE_CLEANUPS = list(_prom_values._multi_process_cleanups)
+
 
 @pytest.fixture
 def registry():
+    mp_dir = os.environ.get("PROMETHEUS_MULTIPROC_DIR")
+    if mp_dir:
+        with os.scandir(mp_dir) as entries:
+            for entry in entries:
+                if entry.is_file():
+                    os.unlink(entry.path)
+        for cleanup in _MP_VALUE_CLEANUPS:
+            cleanup()
     return CollectorRegistry()
 
 

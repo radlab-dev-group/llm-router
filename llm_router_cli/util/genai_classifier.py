@@ -429,7 +429,7 @@ class GenAIClassifierApp(ConcurrentLLMPipeline):
         already_done = self._load_existing_texts(output_path)
         self._ensure_buffer(output_path)
 
-        rng = random.Random()
+        rng = random.Random()  # nosec B311 - dataset shuffling, not crypto
         for field in tqdm(fields, desc=f"{ds_name} fields", leave=False):
             values = [record[field] for record in dataset if field in record]
             if not values:
@@ -472,5 +472,5 @@ class GenAIClassifierApp(ConcurrentLLMPipeline):
         if self.verbose:
             config = dict(self.__dict__)
             if config.get("llm_router_token"):
-                config["llm_router_token"] = "***"  # never log secrets
+                config["llm_router_token"] = "***"  # nosec B105 - redaction mask
             log.debug("Full configuration: %s", config)

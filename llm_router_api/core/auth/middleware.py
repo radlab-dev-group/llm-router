@@ -648,8 +648,6 @@ class AuthMiddleware:
             loop.create_task(self._update_last_used_async(key_id))
         except RuntimeError:
             # No running event loop — run synchronously in background
-            import threading
-
             threading.Thread(
                 target=self._update_last_used_sync,
                 args=(key_id,),

@@ -11,10 +11,12 @@ to degrade to memory instead of breaking the request that happened to hit it.
 from __future__ import annotations
 
 import os
+import sys
 
 os.environ.setdefault("LLM_ROUTER_AUTH_ENABLED", "0")
 
 from typing import Any, Dict, List  # noqa: E402
+from unittest import mock  # noqa: E402
 
 from llm_router_api.core.pricing import ProviderPricing  # noqa: E402
 from llm_router_api.core.usage import (  # noqa: E402
@@ -38,6 +40,7 @@ from llm_router_api.core.usage import (  # noqa: E402
     UsageReporter,
     bucket_key,
     current_key_id,
+    current_reservation,
     current_period,
     key_model_bucket_key,
     model_bucket_key,
@@ -1271,3 +1274,128 @@ class TestReporterSettlesTheHold:
             amount=10,
         )
         assert bool(hold) is False
+
+
+# ---------------------------------------------------------------------------
+# Edges — degradation, junk scans and the module-level helpers
+# ---------------------------------------------------------------------------
+class _JunkScan(FakeRedis):
+    """A Redis whose SCAN answers with whatever the test says."""
+
+    junk: tuple = ()
+
+    def scan_iter(self, match: str = "*", count: int = 0):
+        for key in self.junk:
+            yield key
+
+
+class _ClearBreaksAtDelete(FakeRedis):
+    """The write pipeline works; every later pipeline raises."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pipeline_calls = 0
+
+    def pipeline(self):
+        self.pipeline_calls += 1
+        if self.pipeline_calls >= 2:
+            self.broken = True
+        return super().pipeline()
+
+
+class _DownScriptFake(FakeRedis):
+    """Scripts register fine; every script call raises."""
+
+    def register_script(self, script_text):
+        def failing(keys, args):
+            raise ConnectionError("script down")
+
+        return failing
+
+
+class TestLedgerEdgeScans:
+    def _pair(self, junk):
+        server = _JunkScan()
+        server.junk = junk
+        return server, TokenUsageLedger(redis_client=server, retention_days=40)
+
+    def test_model_rows_skip_a_bucket_with_no_data(self):
+        _server, ledger = self._pair(("llm-router:usage:model:m1:2026-12",))
+        assert ledger._model_rows("2026-12") == []
+
+    def test_list_models_skips_keys_outside_the_prefix(self):
+        _server, ledger = self._pair(("total-nonsense",))
+        assert ledger._list_models("2026-12") == []
+
+    def test_key_model_rows_skip_junk_ownerless_and_empty_buckets(self):
+        _server, ledger = self._pair(
+            (
+                "total-nonsense",  # not under the prefix
+                "llm-router:usage:keymodel::m1:2026-12",  # empty owner
+                "llm-router:usage:keymodel:k1:m1:2026-12",  # empty data
+            )
+        )
+        assert ledger._key_model_rows("2026-12") == {}
+
+    def test_provider_rows_skip_junk_ownerless_and_empty_buckets(self):
+        _server, ledger = self._pair(
+            (
+                "total-nonsense",  # not under the prefix
+                "llm-router:usage:provider::2026-12",  # empty slugs
+                "llm-router:usage:provider:k1:m1:2026-12",  # empty data
+            )
+        )
+        assert ledger._provider_rows("2026-12") == {}
+
+
+class TestLedgerEdgeDegradation:
+    def test_clear_marks_the_backend_broken_when_delete_fails(self):
+        server = _ClearBreaksAtDelete()
+        ledger = TokenUsageLedger(redis_client=server, retention_days=40)
+        ledger.record("k1", "m1", 100, 40, 1.5, period="2026-12")
+
+        summary = ledger.clear(period="2026-12")
+
+        assert ledger._redis_broken is True
+        assert summary["buckets"] == 3
+
+    def test_reserve_degrades_when_the_script_fails(self):
+        server = _DownScriptFake()
+        ledger = TokenUsageLedger(redis_client=server, retention_days=40)
+
+        hold = ledger.reserve_budget("k1", 1000, 400, "2026-12")
+
+        assert ledger._redis_broken is True
+        assert hold is not None
+
+
+class TestModuleHelpers:
+    def test_current_key_id_without_flask(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "flask", None)
+        assert current_key_id() == ANONYMOUS_KEY_ID
+
+    def test_current_reservation_without_flask(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "flask", None)
+        assert current_reservation() is None
+
+    def test_build_redis_client_without_redis(self, monkeypatch):
+        from llm_router_api.core import usage as usage_mod
+
+        monkeypatch.setitem(sys.modules, "redis", None)
+        assert usage_mod._build_redis_client() is None
+
+    def test_build_redis_client_success(self, monkeypatch):
+        import redis as redis_module
+
+        from llm_router_api.base import constants as constants_mod
+        from llm_router_api.core import usage as usage_mod
+
+        monkeypatch.setattr(constants_mod, "LLM_ROUTER_AUTH_REDIS_HOST", "127.0.0.1")
+        monkeypatch.setattr(redis_module, "Redis", mock.Mock(return_value="CLIENT"))
+        assert usage_mod._build_redis_client() == "CLIENT"
+
+    def test_classify_bucket_of_a_short_key(self):
+        from llm_router_api.core.usage import _classify_usage_bucket
+
+        assert _classify_usage_bucket("llm-router:usage") == "other"
+        assert _classify_usage_bucket("something:else") == "other"

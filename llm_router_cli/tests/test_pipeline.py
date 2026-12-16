@@ -373,3 +373,39 @@ def test_run_tolerates_per_task_processing_errors(tmp_path: Path) -> None:
     # 3 of 4 tasks produced records; the failing one was skipped, not fatal.
     assert len(out_lines) == 3
     assert "payload-1" not in {json.loads(l)["v"] for l in out_lines}
+
+
+class _BaseApp(ConcurrentLLMPipeline):
+    """The shared machinery with no app-specific overrides at all."""
+
+
+class TestBaseHooks:
+    def test_make_context_defaults_to_none(self):
+        app = _BaseApp(llm_router_url="http://x", dry_run=True, num_workers=0)
+        assert app._make_context() is None
+
+    def test_build_task_queue_is_abstract(self):
+        app = _BaseApp(llm_router_url="http://x", dry_run=True, num_workers=0)
+        with pytest.raises(NotImplementedError):
+            app._build_task_queue()
+
+    def test_process_is_abstract(self):
+        app = _BaseApp(llm_router_url="http://x", dry_run=True, num_workers=0)
+        with pytest.raises(NotImplementedError):
+            app._process(client=None, ctx=None)
+
+
+class TestWorkerCrashDrain:
+    def test_crashed_worker_drains_the_queue_and_closes_its_client(self, tmp_path):
+        """A crashing worker must not leave join() hanging — drain and re-raise."""
+
+        class _CrashApp(_App):
+            def _process_loop(self, client, ctx, task_queue):
+                raise RuntimeError("worker down")
+
+        app = _CrashApp(tmp_path, 2)
+        q = app._build_task_queue()
+        with pytest.raises(RuntimeError, match="worker down"):
+            app._worker(q)
+        assert q.qsize() == 0
+        assert app.clients and app.clients[0].closed

@@ -751,7 +751,7 @@ class BedrockConverters:
             )
             # Drop a trailing ":0" style version marker before matching, so
             # "…-v1:0" and "…-v1" classify alike.
-            base = identifier.split(":")[0]
+            base = identifier.split(":", maxsplit=1)[0]
 
             if "nova-embed" in base:
                 return "nova"
@@ -954,14 +954,14 @@ class BedrockConverters:
                         "logprobs": None,
                         "finish_reason": finish_reason,
                         "stop_reason": None,
-                        "token_ids": None,
+                        "token_ids": None,  # nosec B105 - vLLM wire format
                     }
                 ],
                 "service_tier": None,
                 "system_fingerprint": None,
                 "usage": cls._usage(response.get("usage")),
                 "prompt_logprobs": None,
-                "prompt_token_ids": None,
+                "prompt_token_ids": None,  # nosec B105 - vLLM wire format
                 "kv_transfer_params": None,
             }
 

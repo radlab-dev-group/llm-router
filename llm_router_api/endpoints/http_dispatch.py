@@ -588,7 +588,7 @@ class HttpDispatch:
         base = float(getattr(policy, "TIME_TO_WAIT_SEC", TIME_TO_WAIT_SEC))
         cap = float(getattr(policy, "MAX_BACKOFF_SEC", MAX_BACKOFF_SEC))
         delay: float = float(min(base * (2 ** max(0, attempt)), cap))
-        delay += float(random.uniform(0.0, base))
+        delay += float(random.uniform(0.0, base))  # nosec B311 - backoff jitter
         return delay
 
     def _is_retryable_status(self, status_code: int) -> bool:

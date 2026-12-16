@@ -45,7 +45,7 @@ class VaultKeyStore(KeyStoreInterface):
     HashiCorp Vault KV v2 as the source of truth for API keys.
     """
 
-    def __init__(
+    def __init__(  # nosec B107 - "" means "not supplied", not a secret
         self,
         addr: str,
         mount_path: str,
@@ -524,7 +524,12 @@ class VaultKeyStore(KeyStoreInterface):
         """
         # Best-effort index removal (record may already be inactive/absent)
         if self._redis is not None:
-            old = await self._wrapped.get_key_by_id(key_id)
+            # The stored record, not the projection: the public record hides
+            # the key index, so a projected lookup could never retire it.
+            try:
+                old = self._read_record(key_id)
+            except Exception:
+                old = {}
             old_index = (old or {}).get("key_index")
             if old_index:
                 self._redis.delete(self._index_key(old_index))

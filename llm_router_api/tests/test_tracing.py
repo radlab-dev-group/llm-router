@@ -735,3 +735,67 @@ class TestTraceparentInFlask:
         client = self._trace_app().test_client()
         response = client.get("/trace", headers={"traceparent": "nonsense"})
         assert response.get_json()["traceparent"] is None
+
+
+class TestTraceContextFallbacks:
+    def test_missing_opentelemetry_degrades_to_none(self, monkeypatch):
+        """No SDK installed → the extraction answers None instead of raising."""
+        monkeypatch.setitem(sys.modules, "opentelemetry", None)
+        assert (
+            tracing.trace_context({tracing.TRACEPARENT_HEADER: VALID_TRACEPARENT})
+            is None
+        )
+
+    def test_broken_extraction_degrades_to_none(self, monkeypatch):
+        """An exploding ``propagate.extract`` is logged and swallowed."""
+        from unittest import mock
+
+        from opentelemetry import propagate
+
+        monkeypatch.setattr(
+            propagate, "extract", mock.Mock(side_effect=RuntimeError("boom"))
+        )
+        assert (
+            tracing.trace_context({tracing.TRACEPARENT_HEADER: VALID_TRACEPARENT})
+            is None
+        )
+
+
+class TestOtlpSpanProcessorWithFakeExporter:
+    def test_otlp_exporter_is_used_when_present(self, monkeypatch):
+        """The exporter ships separately; a stubbed module proves the wiring."""
+        import types
+        from unittest import mock as _mock
+
+        package = "opentelemetry.exporter"
+        created = []
+
+        def _stub(name):
+            module = types.ModuleType(name)
+            created.append(name)
+            monkeypatch.setitem(sys.modules, name, module)
+            return module
+
+        for name in (
+            package,
+            f"{package}.otlp",
+            f"{package}.otlp.proto",
+            f"{package}.otlp.proto.http",
+        ):
+            _stub(name)
+        exporter_mod = _stub(f"{package}.otlp.proto.http.trace_exporter")
+
+        def _make_exporter(endpoint=None):
+            return _mock.Mock()
+
+        exporter_mod.OTLPSpanExporter = _make_exporter
+
+        processor = tracing._span_processor("otlp", "http://x")
+        assert processor is not None
+
+
+class TestTracerFallback:
+    def test_missing_opentelemetry_degrades_to_none(self, monkeypatch):
+        """Without the SDK the tracer is None; correlation still works."""
+        monkeypatch.setitem(sys.modules, "opentelemetry", None)
+        assert tracing._tracer() is None

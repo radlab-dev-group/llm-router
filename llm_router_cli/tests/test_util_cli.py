@@ -211,3 +211,129 @@ def test_no_heavy_dependencies_leak():
 )
 def test_subcommand_help_via_main_returns_zero(subcommand):
     assert _run(["util", subcommand, "--help"]) == 0
+
+
+# ---- dispatch into the apps ----------------------------------------------
+
+
+class _RecordingApp:
+    """Fake app: records its constructor kwargs, run and close calls."""
+
+    instances: list = []
+    events: list = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        _RecordingApp.instances.append(self)
+
+    def run(self):
+        _RecordingApp.events.append("run")
+
+    def close(self):
+        _RecordingApp.events.append("close")
+
+
+@pytest.fixture
+def recording_app(monkeypatch):
+    _RecordingApp.instances = []
+    _RecordingApp.events = []
+    return _RecordingApp
+
+
+def _base_namespace(**overrides):
+    ns = dict(
+        util_command="translate",
+        dataset_path=["d.jsonl"],
+        model="m",
+        llm_router_url="http://localhost:8080",
+        accept_field=None,
+        dataset_type=None,
+        output=None,
+        llm_router_token=None,
+        llm_router_timeout=10,
+        num_workers=1,
+        batch_size=8,
+        verbose=False,
+        # shared by the two GenAI app constructors
+        model_name="m",
+        temperature=0.0,
+        batch_save_size=5,
+        dry_run=False,
+        output_dir=None,
+        n_sample=None,
+        n_samples=5,
+        n_examples=3,
+        samples_as_examples=5,
+        text_column_name="Tekst",
+        label_column_name="label",
+        labels="cat, dog",
+        dataset_dir="ds",
+        prompts_dir="prompts",
+        prompt_file="prompt.txt",
+    )
+    ns.update(overrides)
+    return type("Args", (), ns)()
+
+
+def test_dispatch_translate_builds_and_closes_the_app(recording_app, monkeypatch):
+    import llm_router_cli.util.translate as translate_mod
+
+    monkeypatch.setattr(translate_mod, "TranslateApp", recording_app)
+    args = _base_namespace()
+
+    assert UtilCommand.dispatch(args) == 0
+
+    app = recording_app.instances[0]
+    assert app.kwargs["dataset_paths"] == ["d.jsonl"]
+    assert app.kwargs["model_name"] == "m"
+    assert app.kwargs["batch_size"] == 8
+    assert recording_app.events == ["run", "close"]
+
+
+def test_dispatch_classifier_normalises_n_sample(recording_app, monkeypatch):
+    import llm_router_cli.util.genai_classifier as clf_mod
+
+    monkeypatch.setattr(clf_mod, "GenAIClassifierApp", recording_app)
+    args = _base_namespace(util_command="genai-classifier", n_sample=0)
+
+    assert UtilCommand.dispatch(args) == 0
+
+    app = recording_app.instances[0]
+    assert app.kwargs["n_sample"] is None
+    assert app.kwargs["dataset_paths"] == ["d.jsonl"]
+
+
+def test_dispatch_augmentation_splits_the_labels(recording_app, monkeypatch):
+    import llm_router_cli.util.genai_data_augmentation as aug_mod
+
+    monkeypatch.setattr(aug_mod, "GenAIDataAugmentationApp", recording_app)
+    args = _base_namespace(
+        util_command="genai-data-augmentation", labels=" cat ,,dog "
+    )
+
+    assert UtilCommand.dispatch(args) == 0
+
+    app = recording_app.instances[0]
+    assert app.kwargs["labels"] == ["cat", "dog"]
+
+
+def test_dispatch_app_failure_normalises_to_one(recording_app, monkeypatch, capsys):
+    import llm_router_cli.util.translate as translate_mod
+
+    class _BrokenApp(recording_app):
+        def run(self):
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(translate_mod, "TranslateApp", _BrokenApp)
+
+    assert UtilCommand.dispatch(_base_namespace()) == 1
+    assert "Error running translate" in capsys.readouterr().err
+    # close must still run even when run() blew up.
+    assert _BrokenApp.events[-1] == "close"
+
+
+def test_dispatch_unknown_or_missing_action_shows_help(capsys):
+    assert UtilCommand.dispatch(_base_namespace(util_command="bogus")) == 1
+    assert "translate" in capsys.readouterr().out
+
+    assert UtilCommand.dispatch(_base_namespace(util_command=None)) == 0
