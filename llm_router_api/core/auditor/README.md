@@ -94,6 +94,14 @@ cp llm-router-auditor-pub.asc resources/keys/
 The `GPGAuditorLogStorage` class automatically imports the key from this
 location when the application starts.
 
+The repository tracks the default public key at that path
+(`resources/keys/llm-router-auditor-pub.asc`) — a public key is public, and
+without it every CI checkout and every fresh clone runs with the audit flags
+off, because the storage class raises when the file is missing.  A generated
+pair simply replaces the tracked one per deployment.  Everything else under
+`resources/keys/` is GPG machine state (the keyring, the trustdb, the private
+keys) and stays gitignored.
+
 ### 3️⃣ Decrypt audit logs
 
 ``` bash
