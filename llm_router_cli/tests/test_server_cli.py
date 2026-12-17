@@ -26,12 +26,17 @@ import pytest
 
 from llm_router_cli.cli import main
 from llm_router_cli.cli.commands import server as server_module
+from llm_router_cli.cli.commands.server import proctree as proctree_mod
 from llm_router_cli.cli.commands.server import instances as instances_mod
 from llm_router_cli.cli.commands.server import lifecycle as lifecycle_mod
 from llm_router_cli.cli.commands.server import setup as setup_mod
 from llm_router_cli.cli.commands.server import (
+    InstanceListing,
+    Lifecycle,
     RotatingLogFollower,
     ServerCommand,
+    Setup,
+    StatusView,
     _is_sensitive,
     _paint,
     _resolve_color,
@@ -251,18 +256,18 @@ def test_invalid_server_choice_rejected(capsys):
 
 def test_dispatch_routes_each_action(monkeypatch):
     calls = []
-    for name in (
-        "_start",
-        "_stop",
-        "_reload",
-        "_status",
-        "_list",
-        "_rm_instance",
+    for owner, name, route in (
+        (Lifecycle, "start", "start"),
+        (Lifecycle, "stop", "stop"),
+        (Lifecycle, "reload", "reload"),
+        (StatusView, "show", "status"),
+        (InstanceListing, "show", "list"),
+        (Setup, "rm_instance", "rm-instance"),
     ):
         monkeypatch.setattr(
-            ServerCommand,
+            owner,
             name,
-            staticmethod(lambda args, _n=name: calls.append(_n) or 7),
+            lambda *a, _n=route: calls.append(_n) or 7,
         )
     parser = ServerCommand.build_parser()
     assert ServerCommand.dispatch(parser.parse_args(["start"])) == 7
@@ -272,12 +277,12 @@ def test_dispatch_routes_each_action(monkeypatch):
     assert ServerCommand.dispatch(parser.parse_args(["list"])) == 7
     assert ServerCommand.dispatch(parser.parse_args(["rm-instance", "dev"])) == 7
     assert calls == [
-        "_start",
-        "_stop",
-        "_reload",
-        "_status",
-        "_list",
-        "_rm_instance",
+        "start",
+        "stop",
+        "reload",
+        "status",
+        "list",
+        "rm-instance",
     ]
 
 
@@ -288,7 +293,7 @@ def test_main_dispatches_server_stop(monkeypatch, pid_file, capsys):
         seen["args"] = args
         return 3
 
-    monkeypatch.setattr(ServerCommand, "_stop", staticmethod(fake_stop))
+    monkeypatch.setattr(Lifecycle, "stop", staticmethod(fake_stop))
     assert main(["server", "stop", "--pid-file", str(pid_file)]) == 3
     assert seen["args"].pid_file == str(pid_file)
 
@@ -473,12 +478,12 @@ def test_no_warn_probe_retries_maps_to_env_override():
 
 def test_restart_tokens_replay_no_warn_probe_retries_valueless():
     # The switch is recorded in the environment but replayed without a value.
-    assert ServerCommand._restart_tokens(
+    assert Lifecycle(ServerCommand).restart_tokens(
         {"env_overrides": {"LLM_ROUTER_NO_WARN_PROBE_RETRIES": "true"}}
     ) == ["--no-warn-probe-retries"]
     # A falsy recording degrades to "flag omitted", never a bogus value.
     assert (
-        ServerCommand._restart_tokens(
+        Lifecycle(ServerCommand).restart_tokens(
             {"env_overrides": {"LLM_ROUTER_NO_WARN_PROBE_RETRIES": "false"}}
         )
         == []
@@ -795,7 +800,7 @@ def test_stop_keeps_the_state_files_when_a_worker_survives(
     pid_file, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setattr(
-        lifecycle_mod, "_wait_tracked_gone", lambda processes, timeout: False
+        proctree_mod, "_wait_tracked_gone", lambda processes, timeout: False
     )
     master, worker = _spawn_master_with_worker(tmp_path, worker_traps_term=True)
     write_pid_file(pid_file, master)
@@ -835,7 +840,7 @@ def test_reload_stops_the_server_and_starts_it_again(
         },
     )
     seen: dict = {}
-    monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
+    monkeypatch.setattr(Lifecycle, "start", _recording_start(seen))
 
     try:
         assert ServerCommand.run(["reload", "--pid-file", str(pid_file)]) == 0
@@ -862,7 +867,7 @@ def test_reload_keeps_the_server_up_when_the_models_config_is_broken(
     pid_file, tmp_path, monkeypatch, capsys
 ):
     seen: dict = {}
-    monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
+    monkeypatch.setattr(Lifecycle, "start", _recording_start(seen))
     pid = _spawn_detached(["sleep", "300"], tmp_path / "d.pid")
     write_pid_file(pid_file, pid)
     server_module.write_run_file(
@@ -922,7 +927,7 @@ def test_reload_aborts_when_the_server_refuses_to_stop(
 ):
     monkeypatch.setattr(lifecycle_mod, "_STOP_GRACE_SECONDS", 0.2)
     seen: dict = {}
-    monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
+    monkeypatch.setattr(Lifecycle, "start", _recording_start(seen))
     # The marker is written *after* the trap is installed, so the reload can
     # never catch the dummy while SIGTERM still kills it (a lost race here
     # would make the stop succeed and the restart run).
@@ -948,7 +953,7 @@ def test_reload_force_sigkills_and_starts_the_server_again(
     pid_file, tmp_path, monkeypatch
 ):
     seen: dict = {}
-    monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
+    monkeypatch.setattr(Lifecycle, "start", _recording_start(seen))
     pid = _spawn_detached(
         ["bash", "-c", "trap '' TERM; sleep 300"], tmp_path / "d.pid"
     )
@@ -972,7 +977,7 @@ def test_reload_reports_a_failing_start_and_leaves_the_server_down(
 ):
     pid = _spawn_detached(["sleep", "300"], tmp_path / "d.pid")
     write_pid_file(pid_file, pid)
-    monkeypatch.setattr(ServerCommand, "_start", staticmethod(lambda args: 1))
+    monkeypatch.setattr(Lifecycle, "start", staticmethod(lambda args: 1))
 
     try:
         assert ServerCommand.run(["reload", "--pid-file", str(pid_file)]) == 1
@@ -986,7 +991,7 @@ def test_reload_reports_a_failing_start_and_leaves_the_server_down(
 
 
 def test_restart_tokens_replay_the_recorded_start_flags():
-    tokens = ServerCommand._restart_tokens(
+    tokens = Lifecycle(ServerCommand).restart_tokens(
         {
             "models_config": "/abs/models.json",
             "env_overrides": {
@@ -1016,7 +1021,7 @@ def test_restart_tokens_replay_the_recorded_start_flags():
 
 def test_restart_tokens_drop_values_the_flags_would_reject():
     assert (
-        ServerCommand._restart_tokens(
+        Lifecycle(ServerCommand).restart_tokens(
             {
                 "env_overrides": {
                     "LLM_ROUTER_SERVER_PORT": "not-a-port",
@@ -1036,7 +1041,7 @@ def test_restart_tokens_drop_values_the_flags_would_reject():
 def test_restart_argv_keeps_explicit_pid_file_and_daemon_log(tmp_path):
     instance = server_module.resolve_instance(argparse.Namespace())
     pid_file = tmp_path / "other.pid"
-    argv = ServerCommand._restart_argv(
+    argv = Lifecycle(ServerCommand).restart_argv(
         instance,
         pid_file,
         {
@@ -1069,7 +1074,7 @@ def test_reload_waits_for_the_workers_before_starting(
         observed["worker_holds_on"] = not server_module._has_exited(worker)
         return 0
 
-    monkeypatch.setattr(ServerCommand, "_start", staticmethod(fake_start))
+    monkeypatch.setattr(Lifecycle, "start", staticmethod(fake_start))
 
     try:
         assert ServerCommand.run(["reload", "--pid-file", str(pid_file)]) == 0
@@ -1084,10 +1089,10 @@ def test_reload_aborts_when_a_worker_survives_the_stop(
     pid_file, tmp_path, monkeypatch, capsys
 ):
     monkeypatch.setattr(
-        lifecycle_mod, "_wait_tracked_gone", lambda processes, timeout: False
+        proctree_mod, "_wait_tracked_gone", lambda processes, timeout: False
     )
     seen: dict = {}
-    monkeypatch.setattr(ServerCommand, "_start", _recording_start(seen))
+    monkeypatch.setattr(Lifecycle, "start", _recording_start(seen))
     master, worker = _spawn_master_with_worker(tmp_path, worker_traps_term=True)
     write_pid_file(pid_file, master)
 
@@ -1132,11 +1137,13 @@ def test_process_tree_reaches_grandchildren(tmp_path):
 def test_restart_argv_carries_the_named_instance(tmp_path):
     """Losing ``-i`` would restart ``default``: another config.env and PID file."""
     named = server_module.resolve_instance(argparse.Namespace(instance="dev1"))
-    argv = ServerCommand._restart_argv(named, named.pid_file, {"env_overrides": {}})
+    argv = Lifecycle(ServerCommand).restart_argv(
+        named, named.pid_file, {"env_overrides": {}}
+    )
     assert argv == ["start", "--instance", "dev1"]
 
     default = server_module.resolve_instance(argparse.Namespace())
-    assert ServerCommand._restart_argv(
+    assert Lifecycle(ServerCommand).restart_argv(
         default, default.pid_file, {"env_overrides": {}}
     ) == ["start"]
 
@@ -1168,7 +1175,7 @@ def test_reload_restarts_the_same_instance_with_the_recorded_environment(
         seen["args"] = args
         return 0
 
-    monkeypatch.setattr(ServerCommand, "_start", staticmethod(fake_start))
+    monkeypatch.setattr(Lifecycle, "start", staticmethod(fake_start))
 
     try:
         code = ServerCommand.run(["reload", "-i", "localhost-dev"])
@@ -1198,7 +1205,7 @@ def test_reloaded_environment_stays_below_config_env_and_the_shell(
         "LLM_ROUTER_BALANCE_STRATEGY": "first_available_optim",
     }
 
-    ServerCommand._apply_start_env(args, instance)
+    Setup(ServerCommand).apply_start_env(args, instance)
 
     assert os.environ["LLM_ROUTER_SERVER_PORT"] == "9100"
     assert os.environ["LLM_ROUTER_REDIS_HOST"] == "shell-host"
@@ -1211,7 +1218,7 @@ def test_start_without_a_record_ignores_the_recorded_layer(state_home, monkeypat
     monkeypatch.delenv("LLM_ROUTER_SERVER_PORT", raising=False)
     args = ServerCommand.build_parser().parse_args(["start", "-i", "dev2"])
 
-    ServerCommand._apply_start_env(args, instance)
+    Setup(ServerCommand).apply_start_env(args, instance)
 
     assert (
         os.environ["LLM_ROUTER_SERVER_PORT"] == DEFAULT_ENV["LLM_ROUTER_SERVER_PORT"]

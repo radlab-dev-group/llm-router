@@ -31,13 +31,17 @@ import pytest
 
 from llm_router_cli.cli import main
 from llm_router_cli.cli.commands import server as server_module
+from llm_router_cli.cli.commands.server import pidfile as pidfile_mod
 from llm_router_cli.cli.commands.server import instances as instances_mod
 from llm_router_cli.cli.commands.server import lifecycle as lifecycle_mod
 from llm_router_cli.cli.commands.server import setup as setup_mod
 from llm_router_cli.cli.commands.server import (
     DEFAULT_INSTANCE,
     INSTANCE_ENV_VAR,
+    Lifecycle,
+    LogAction,
     ServerCommand,
+    Setup,
     acquire_start_lock,
     discover_instances,
     get_alive_pid,
@@ -279,9 +283,11 @@ def test_explicit_pid_file_wins_over_the_instance(state_home):
     explicit = state_home / "custom.pid"
     args = argparse.Namespace(pid_file=str(explicit))
 
-    assert ServerCommand._pid_file_for(args, instance) == explicit
+    assert Setup(ServerCommand).pid_file_for(args, instance) == explicit
     assert (
-        ServerCommand._pid_file_for(argparse.Namespace(pid_file=None), instance)
+        Setup(ServerCommand).pid_file_for(
+            argparse.Namespace(pid_file=None), instance
+        )
         == instance.pid_file
     )
 
@@ -554,7 +560,7 @@ def test_log_resolution_anchors_the_shell_name_for_a_named_instance(
     monkeypatch.setenv("LLM_ROUTER_LOG_FILENAME", "llm-router.log")
     instance = _instance("dev")
 
-    resolved = ServerCommand._resolve_log_file(
+    resolved = LogAction(ServerCommand).resolve_log_file(
         argparse.Namespace(log_file=None), instance
     )
 
@@ -567,7 +573,7 @@ def test_log_resolution_of_the_default_instance_follows_the_cwd(
 ):
     monkeypatch.setenv("LLM_ROUTER_LOG_FILENAME", "llm-router.log")
 
-    resolved = ServerCommand._resolve_log_file(
+    resolved = LogAction(ServerCommand).resolve_log_file(
         argparse.Namespace(log_file=None), _instance(DEFAULT_INSTANCE)
     )
 
@@ -580,8 +586,8 @@ def _make_other_instance_alive(
     """Report *other* as the only running instance, without spawning anything."""
     alive = lambda pid_file: 4321 if Path(pid_file) == other.pid_file else None
     # the warning path lives in setup, the stop path in lifecycle
-    monkeypatch.setattr(lifecycle_mod, "get_alive_pid", alive)
-    monkeypatch.setattr(setup_mod, "get_alive_pid", alive)
+    monkeypatch.setattr(pidfile_mod, "get_alive_pid", alive)
+    monkeypatch.setattr(pidfile_mod, "get_alive_pid", alive)
 
 
 def test_start_warns_when_a_running_instance_shares_the_app_log(
@@ -867,7 +873,7 @@ def test_a_daemon_that_dies_immediately_is_reported(
         "raise SystemExit(3)\n"
     )
 
-    rc = ServerCommand._run_daemon(
+    rc = Lifecycle(ServerCommand).run_daemon(
         args,
         instance,
         instance.pid_file,
@@ -913,7 +919,7 @@ def test_a_daemon_that_outlives_the_grace_period_starts_cleanly(
 
     request.addfinalizer(kill_daemon)
 
-    rc = ServerCommand._run_daemon(
+    rc = Lifecycle(ServerCommand).run_daemon(
         args,
         instance,
         instance.pid_file,

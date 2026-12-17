@@ -23,15 +23,23 @@ from types import SimpleNamespace
 import pytest
 
 from llm_router_cli.cli.commands import server as server_module
+from llm_router_cli.cli.commands.server import runrecord as runrecord_mod
+from llm_router_cli.cli.commands.server import pidfile as pidfile_mod
 from llm_router_cli.cli.commands.server import instances as instances_mod
 from llm_router_cli.cli.commands.server import lifecycle as lifecycle_mod
 from llm_router_cli.cli.commands.server import logtail as logtail_mod
 from llm_router_cli.cli.commands.server import proctree as proctree_mod
 from llm_router_cli.cli.commands.server import setup as setup_mod
 from llm_router_cli.cli.commands.server import (
+    InstanceListing,
     InstancePaths,
+    Lifecycle,
+    LogAction,
+    ProcessTree,
     RotatingLogFollower,
     ServerCommand,
+    Setup,
+    StatusView,
     TrackedPid,
     anchor_log_name,
     run_file_for,
@@ -411,17 +419,17 @@ class TestRedirectStdio:
 
 class TestLogTailHelper:
     def test_missing_log_is_not_worth_a_second_error(self, tmp_path):
-        assert ServerCommand._log_tail(tmp_path / "nope.log") == ""
+        assert Lifecycle(ServerCommand).log_tail(tmp_path / "nope.log") == ""
 
     def test_empty_log_stays_empty(self, tmp_path):
         empty = tmp_path / "empty.log"
         empty.write_text("", encoding="utf-8")
-        assert ServerCommand._log_tail(empty) == ""
+        assert Lifecycle(ServerCommand).log_tail(empty) == ""
 
     def test_lines_come_back_indented(self, tmp_path):
         log = tmp_path / "traceback.log"
         log.write_text("Traceback:\n  boom", encoding="utf-8")
-        out = ServerCommand._log_tail(log, n=2)
+        out = Lifecycle(ServerCommand).log_tail(log, n=2)
         assert "last log lines:" in out
         assert "  boom" in out
 
@@ -469,7 +477,7 @@ class TestDaemonForks:
         with _RealStreams(tmp_path):
             saved = [os.dup(fd) for fd in (0, 1, 2)]
             try:
-                code = ServerCommand._run_daemon(
+                code = Lifecycle(ServerCommand).run_daemon(
                     argparse.Namespace(),
                     inst,
                     inst.pid_file,
@@ -491,7 +499,7 @@ class TestDaemonForks:
         _patch_build_record(monkeypatch)
         monkeypatch.setattr(os, "fork", lambda: 1)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
-        code = ServerCommand._run_daemon(
+        code = Lifecycle(ServerCommand).run_daemon(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
         assert code == 0
@@ -501,8 +509,10 @@ class TestDaemonForks:
         _patch_build_record(monkeypatch)
         dead = _spawn_dead_pid()
         monkeypatch.setattr(os, "fork", lambda: 1)
-        monkeypatch.setattr(lifecycle_mod, "_wait_for_pid", lambda path: dead)
-        monkeypatch.setattr(lifecycle_mod, "_wait_gone", lambda pid, timeout: True)
+        monkeypatch.setattr(
+            pidfile_mod, "_wait_for_pid", lambda path, timeout=5.0: dead
+        )
+        monkeypatch.setattr(pidfile_mod, "_wait_gone", lambda pid, timeout: True)
         # the run record's directory is gone by cleanup time: the unlink
         # fails and the failure is swallowed
         calls = {"n": 0}
@@ -513,8 +523,8 @@ class TestDaemonForks:
                 return run_file_for(pid_file)
             return tmp_path / "gone" / "r.json"
 
-        monkeypatch.setattr(lifecycle_mod, "run_file_for", flaky_run_file)
-        code = ServerCommand._run_daemon(
+        monkeypatch.setattr(runrecord_mod, "run_file_for", flaky_run_file)
+        code = Lifecycle(ServerCommand).run_daemon(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
         assert code == 1
@@ -527,8 +537,10 @@ class TestDaemonForks:
         _patch_build_record(monkeypatch)
         inst.daemon_log.write_text("boom at import\n", encoding="utf-8")
         monkeypatch.setattr(os, "fork", lambda: 1)
-        monkeypatch.setattr(lifecycle_mod, "_wait_for_pid", lambda path: None)
-        code = ServerCommand._run_daemon(
+        monkeypatch.setattr(
+            pidfile_mod, "_wait_for_pid", lambda path, timeout=5.0: None
+        )
+        code = Lifecycle(ServerCommand).run_daemon(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
         assert code == 1
@@ -555,8 +567,8 @@ class TestDaemonForks:
                 return run_file_for(pid_file)
             return tmp_path / "gone" / "r.json"
 
-        monkeypatch.setattr(lifecycle_mod, "run_file_for", flaky_run_file)
-        code = ServerCommand._run_foreground(
+        monkeypatch.setattr(runrecord_mod, "run_file_for", flaky_run_file)
+        code = Lifecycle(ServerCommand).run_foreground(
             argparse.Namespace(), inst, inst.pid_file, ["srv"], inst.daemon_log
         )
         assert code == 3
@@ -565,17 +577,25 @@ class TestDaemonForks:
 
 class TestStopPaths:
     def test_missing_pid_file_is_reported(self, tmp_path):
-        assert ServerCommand._stop_instance(tmp_path / "nope.pid", force=True) == 1
-        assert ServerCommand._stop_instance(tmp_path / "nope.pid", force=False) == 1
+        assert (
+            Lifecycle(ServerCommand).stop_instance(tmp_path / "nope.pid", force=True)
+            == 1
+        )
+        assert (
+            Lifecycle(ServerCommand).stop_instance(
+                tmp_path / "nope.pid", force=False
+            )
+            == 1
+        )
 
     def test_forced_kill_race_still_stops(self, tmp_path, monkeypatch):
         inst = _instance_paths(tmp_path)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         monkeypatch.setattr(os, "kill", _kill_fake())
         monkeypatch.setattr(
-            lifecycle_mod, "_wait_tracked_gone", lambda procs, timeout: True
+            proctree_mod, "_wait_tracked_gone", lambda procs, timeout: True
         )
-        assert ServerCommand._stop_instance(inst.pid_file, force=True) == 0
+        assert Lifecycle(ServerCommand).stop_instance(inst.pid_file, force=True) == 0
         assert not inst.pid_file.exists()
 
     def test_forced_survivors_are_named(self, tmp_path, monkeypatch):
@@ -583,17 +603,17 @@ class TestStopPaths:
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         monkeypatch.setattr(os, "kill", _kill_fake())
         monkeypatch.setattr(
-            lifecycle_mod, "_wait_tracked_gone", lambda procs, timeout: False
+            proctree_mod, "_wait_tracked_gone", lambda procs, timeout: False
         )
-        assert ServerCommand._stop_instance(inst.pid_file, force=True) == 1
+        assert Lifecycle(ServerCommand).stop_instance(inst.pid_file, force=True) == 1
 
     def test_term_race_falls_through_to_success(self, tmp_path, monkeypatch):
         inst = _instance_paths(tmp_path)
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         monkeypatch.setattr(os, "kill", _kill_fake())
         monkeypatch.setattr(
-            ServerCommand,
-            "_wait_master_gone",
+            ProcessTree,
+            "wait_master_gone",
             classmethod(lambda cls, pid, timeout: {}),
         )
         # The master-exit check is resolved in both modules now: lifecycle
@@ -601,7 +621,9 @@ class TestStopPaths:
         # own copy for every captured child.
         monkeypatch.setattr(lifecycle_mod, "_has_exited", lambda pid: True)
         monkeypatch.setattr(proctree_mod, "_has_exited", lambda pid: True)
-        assert ServerCommand._stop_instance(inst.pid_file, force=False) == 0
+        assert (
+            Lifecycle(ServerCommand).stop_instance(inst.pid_file, force=False) == 0
+        )
 
     def test_stop_all_names_the_stoppers_and_the_failures(
         self, tmp_path, monkeypatch
@@ -610,24 +632,28 @@ class TestStopPaths:
         inst.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         monkeypatch.setattr(lifecycle_mod, "discover_instances", lambda: [inst])
         monkeypatch.setattr(
-            ServerCommand, "_stop_instance", lambda pid_file, force: 1
+            Lifecycle, "stop_instance", lambda self, pid_file, force: 1
         )
-        assert ServerCommand._stop_all(argparse.Namespace(force=False)) == 1
+        assert (
+            Lifecycle(ServerCommand).stop_all(argparse.Namespace(force=False)) == 1
+        )
 
     def test_stop_all_without_instances(self, tmp_path, monkeypatch):
         monkeypatch.setattr(lifecycle_mod, "discover_instances", lambda: [])
-        assert ServerCommand._stop_all(argparse.Namespace(force=False)) == 1
+        assert (
+            Lifecycle(ServerCommand).stop_all(argparse.Namespace(force=False)) == 1
+        )
 
     def test_stop_with_all_forwards(self, state_home, monkeypatch):
         monkeypatch.setattr(lifecycle_mod, "discover_instances", lambda: [])
         args = argparse.Namespace(
             all=True, instance=None, pid_file=None, force=False
         )
-        assert ServerCommand._stop(args) == 1
+        assert Lifecycle(ServerCommand).stop(args) == 1
 
     def test_stop_rejects_a_bad_instance_name(self, state_home):
         args = argparse.Namespace(all=False, instance="bad name!!", pid_file=None)
-        assert ServerCommand._stop(args) == 1
+        assert Lifecycle(ServerCommand).stop(args) == 1
 
 
 class TestStartPreflight:
@@ -635,40 +661,47 @@ class TestStartPreflight:
         monkeypatch.delenv("LLM_ROUTER_SERVER_PORT", raising=False)
         monkeypatch.delenv("LLM_ROUTER_SERVER_HOST", raising=False)
         no_port = argparse.Namespace(port=None, host=None)
-        assert ServerCommand._check_start_port(no_port, None) is None
+        assert Setup(ServerCommand).check_start_port(no_port, None) is None
         blank = argparse.Namespace(port="  ", host=None)
-        assert ServerCommand._check_start_port(blank, None) is None
+        assert Setup(ServerCommand).check_start_port(blank, None) is None
         bogus = argparse.Namespace(port="abc", host=None)
-        assert ServerCommand._check_start_port(bogus, None) is None
+        assert Setup(ServerCommand).check_start_port(bogus, None) is None
 
     def test_models_config_problem_explains_every_rejection(self, tmp_path):
-        assert ServerCommand._models_config_problem("") == "is not set"
+        assert Setup(ServerCommand).models_config_problem("") == "is not set"
         assert (
-            ServerCommand._models_config_problem(str(tmp_path / "nope.json"))
+            Setup(ServerCommand).models_config_problem(str(tmp_path / "nope.json"))
             == "was not found"
         )
-        assert ServerCommand._models_config_problem(str(tmp_path)) == "is not a file"
+        assert (
+            Setup(ServerCommand).models_config_problem(str(tmp_path))
+            == "is not a file"
+        )
         cfg = tmp_path / "models.json"
         cfg.write_text(json.dumps({"models": {"m1": {}}}), encoding="utf-8")
         assert (
-            ServerCommand._models_config_problem(str(cfg))
+            Setup(ServerCommand).models_config_problem(str(cfg))
             == "has no 'active_models' section"
         )
         cfg.write_text(json.dumps({"active_models": {}}), encoding="utf-8")
-        assert ServerCommand._models_config_problem(str(cfg)) == ""
+        assert Setup(ServerCommand).models_config_problem(str(cfg)) == ""
         unreadable = tmp_path / "unreadable.json"
         unreadable.write_text("{}", encoding="utf-8")
         unreadable.chmod(0o000)
         try:
-            assert ServerCommand._models_config_problem(str(unreadable)).startswith(
-                "cannot be read"
+            assert (
+                Setup(ServerCommand)
+                .models_config_problem(str(unreadable))
+                .startswith("cannot be read")
             )
         finally:
             unreadable.chmod(0o644)
 
     def test_verbose_warning_only_when_verbose(self):
-        ServerCommand._warn_verbose_requested(argparse.Namespace(verbose=True))
-        ServerCommand._warn_verbose_requested(argparse.Namespace(verbose=False))
+        Setup(ServerCommand).warn_verbose_requested(argparse.Namespace(verbose=True))
+        Setup(ServerCommand).warn_verbose_requested(
+            argparse.Namespace(verbose=False)
+        )
 
     def test_shared_app_log_warns_the_sibling(self, tmp_path, monkeypatch):
         shared = tmp_path / "shared.log"
@@ -679,13 +712,13 @@ class TestStartPreflight:
         other.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         write_run_file(other.run_file, {"app_log_file": str(shared)})
         monkeypatch.setattr(setup_mod, "discover_instances", lambda: [other])
-        ServerCommand._warn_shared_app_log(mine, str(shared))
+        Setup(ServerCommand).warn_shared_app_log(mine, str(shared))
         # a sibling without a run record is simply skipped
         lonely = _instance_paths(tmp_path, name="team-c")
         lonely.pid_file.parent.mkdir(parents=True, exist_ok=True)
         lonely.pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         monkeypatch.setattr(setup_mod, "discover_instances", lambda: [lonely])
-        ServerCommand._warn_shared_app_log(mine, str(shared))
+        Setup(ServerCommand).warn_shared_app_log(mine, str(shared))
 
     def test_save_config_skips_unsavable_and_survives_failures(
         self, tmp_path, monkeypatch
@@ -697,7 +730,7 @@ class TestStartPreflight:
             "build_env_overrides",
             classmethod(lambda cls, args: {}),
         )
-        ServerCommand._save_config(argparse.Namespace(), inst)
+        Setup(ServerCommand).save_config(argparse.Namespace(), inst)
         # one value cannot be written: skipped with a warning, the rest lands
         monkeypatch.setattr(
             ServerCommand,
@@ -714,7 +747,7 @@ class TestStartPreflight:
             "format_env_value",
             lambda value: None if value == "DEBUG" else value,
         )
-        ServerCommand._save_config(argparse.Namespace(), inst)
+        Setup(ServerCommand).save_config(argparse.Namespace(), inst)
         assert "LLM_ROUTER_SERVER_PORT" in inst.config_env.read_text(
             encoding="utf-8"
         )
@@ -722,14 +755,14 @@ class TestStartPreflight:
         # a setting that is already stored counts as unchanged while the
         # new one lands: both halves of the report print
         monkeypatch.setattr(setup_mod, "format_env_value", lambda value: value)
-        ServerCommand._save_config(argparse.Namespace(), inst)
+        Setup(ServerCommand).save_config(argparse.Namespace(), inst)
 
         # the write itself fails: a warning, never a failed start
         def boom(path, values):
             raise OSError("disk full")
 
         monkeypatch.setattr(setup_mod, "update_config_env", boom)
-        ServerCommand._save_config(argparse.Namespace(), inst)
+        Setup(ServerCommand).save_config(argparse.Namespace(), inst)
 
 
 class TestStartDispatch:
@@ -742,7 +775,7 @@ class TestStartDispatch:
             seen["log_file"] = log_file
             return 0
 
-        monkeypatch.setattr(ServerCommand, "_run_daemon", classmethod(fake_daemon))
+        monkeypatch.setattr(Lifecycle, "run_daemon", classmethod(fake_daemon))
         assert ServerCommand.run(["start", "--pid-file", str(pid_file)]) == 0
         assert seen
 
@@ -751,35 +784,35 @@ class TestReloadAndStatus:
     def test_graceful_sighup_paths(self, monkeypatch):
         sent = []
         monkeypatch.setattr(os, "kill", lambda pid, sig: sent.append(sig))
-        assert ServerCommand._reload_graceful(4242) == 0
+        assert Lifecycle(ServerCommand).reload_graceful(4242) == 0
         assert sent == [server_module.signal.SIGHUP]
         monkeypatch.setattr(os, "kill", _kill_fake(signal_raises=ProcessLookupError))
-        assert ServerCommand._reload_graceful(4242) == 1
+        assert Lifecycle(ServerCommand).reload_graceful(4242) == 1
 
     def test_graceful_reload_of_a_running_server(self, state_home, monkeypatch):
         pid_file = state_home / "server.pid"
         pid_file.write_text(f"{os.getpid()}\n", encoding="utf-8")
         monkeypatch.setattr(os, "kill", lambda pid, sig: None)
         args = argparse.Namespace(instance=None, pid_file=None, graceful=True)
-        assert ServerCommand._reload(args) == 0
+        assert Lifecycle(ServerCommand).reload(args) == 0
 
     def test_status_and_reload_and_log_reject_a_bad_instance_name(self, state_home):
         args = argparse.Namespace(instance="bad name!!", pid_file=None)
-        assert ServerCommand._status(args) == 1
-        assert ServerCommand._reload(args) == 1
-        assert ServerCommand._log(args) == 1
+        assert StatusView(ServerCommand).show(args) == 1
+        assert Lifecycle(ServerCommand).reload(args) == 1
+        assert LogAction(ServerCommand).follow(args) == 1
 
 
 class TestStatusRendering:
     def test_running_line_reports_the_port(self):
-        line = ServerCommand._running_line(
+        line = StatusView(ServerCommand).running_line(
             4242, {"env": {"LLM_ROUTER_SERVER_PORT": "8000"}}
         )
         assert "port 8000" in line
         assert "pid 4242" in line
 
     def test_running_line_reports_an_external_host(self):
-        line = ServerCommand._running_line(
+        line = StatusView(ServerCommand).running_line(
             4242,
             {
                 "env": {
@@ -791,19 +824,21 @@ class TestStatusRendering:
         assert "host 0.0.0.5:8000" in line
 
     def test_flag_token_of_an_empty_value(self):
-        assert ServerCommand._flag_token("port", None, "") is None
+        assert Lifecycle(ServerCommand).flag_token("port", None, "") is None
 
     def test_detail_rows_include_a_named_instance(self):
-        rows = ServerCommand._detail_rows(
+        rows = StatusView(ServerCommand).detail_rows(
             4242, Path("/tmp/x.pid"), {"instance": "team-a"}
         )
         assert ("Instance", "team-a") in rows
 
     def test_kv_block_without_rows(self):
-        assert ServerCommand._kv_block(False, "Details", []) == ["  Details"]
+        assert StatusView(ServerCommand).kv_block(False, "Details", []) == [
+            "  Details"
+        ]
 
     def test_status_up_without_a_recorded_environment(self):
-        out = ServerCommand._render_status_up(
+        out = StatusView(ServerCommand).render_status_up(
             False, 4242, Path("/tmp/x.pid"), {}, show_env=True
         )
         assert "Environment (none recorded)" in out
@@ -816,7 +851,7 @@ class TestServerLogCommand:
         try:
             args = argparse.Namespace(instance=None, pid_file=None, log_file=None)
             inst = server_module.resolve_instance(args)
-            resolved = ServerCommand._resolve_log_file(args, inst)
+            resolved = LogAction(ServerCommand).resolve_log_file(args, inst)
             assert resolved == Path(
                 anchor_log_name(server_module.DEFAULT_LOG_FILENAME)
             )
@@ -832,7 +867,7 @@ class TestServerLogCommand:
             no_follow=True,
             color="never",
         )
-        assert ServerCommand._log(args) == 1
+        assert LogAction(ServerCommand).follow(args) == 1
 
     def test_tail_and_follow_until_interrupted(self, state_home, tmp_path):
         log = tmp_path / "server.log"
@@ -859,6 +894,6 @@ class TestServerLogCommand:
         monkeypatch = pytest.MonkeyPatch()
         monkeypatch.setattr(time, "sleep", fake_sleep)
         try:
-            assert ServerCommand._log(args) == 0
+            assert LogAction(ServerCommand).follow(args) == 0
         finally:
             monkeypatch.undo()
