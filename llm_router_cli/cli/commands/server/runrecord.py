@@ -1,15 +1,13 @@
 """
-Run-record helpers (``<pidfile>.run`` next to the PID file), the log-path
-resolution they carry, and the daemonization stdio redirect.
+Run-record helpers (``<pidfile>.run`` next to the PID file) and the
+log-path resolution they carry.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import sys
-
 import argparse
+import json
+
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional
 
@@ -159,17 +157,33 @@ def log_file_for(
     )
 
 
-def _redirect_stdio(log_file: Path) -> None:
-    """Point stdin at /dev/null and stdout/stderr at *log_file* (append)."""
-    log_file.parent.mkdir(parents=True, exist_ok=True)
-    sys.stdout.flush()
-    sys.stderr.flush()
+class RunRecord:
+    """
+    The ``<pidfile>.run`` JSON document beside a PID file.
 
-    log_fd = os.open(str(log_file), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-    devnull_fd = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(devnull_fd, sys.stdin.fileno())
-    os.dup2(log_fd, sys.stdout.fileno())
-    os.dup2(log_fd, sys.stderr.fileno())
-    os.close(devnull_fd)
-    if log_fd > 2:
-        os.close(log_fd)
+    A domain object over the module primitives: actions hold one *RunRecord*
+    for the instance they act on instead of juggling the path themselves.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    @classmethod
+    def for_pid_file(cls, pid_file: Path) -> "RunRecord":
+        """The record that lives next to *pid_file*."""
+        return cls(run_file_for(pid_file))
+
+    def read(self) -> Dict[str, Any]:
+        """The recorded record; ``{}`` when it is missing or corrupt."""
+        return read_run_file(self.path) or {}
+
+    def write(self, record: Dict[str, Any]) -> None:
+        """Write *record* as pretty-printed JSON."""
+        write_run_file(self.path, record)
+
+    def remove(self) -> None:
+        """Remove the record (a missing file is not an error)."""
+        try:
+            self.path.unlink()
+        except OSError:
+            pass

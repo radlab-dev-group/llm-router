@@ -4,8 +4,8 @@ The ``server log`` action: resolve which log to follow and follow it.
 
 from __future__ import annotations
 
-import os
 import argparse
+import os
 import sys
 import time
 
@@ -16,22 +16,26 @@ from llm_router_cli.cli.env_defaults import DEFAULT_LOG_FILENAME
 from .instances import InstancePaths
 from .logtail import RotatingLogFollower, colorize_line, tail_lines
 from .runrecord import (
+    RunRecord,
     anchor_log_name,
-    read_run_file,
     resolve_instance_app_log,
-    run_file_for,
 )
-from .lifecycle import LifecycleMixin
+from .setup import Setup
+from .spec import ServerCommandSpec
 
 #: Poll interval while following a log file for new lines.
 _LOG_FOLLOW_POLL_SECONDS = 0.5
 
 
-class LogCommandMixin(LifecycleMixin):
+class LogAction:
+    """Tail (and by default follow) the server log with colored levels."""
 
-    @classmethod
-    def _resolve_log_file(
-        cls, args: argparse.Namespace, instance: InstancePaths
+    def __init__(self, command: type[ServerCommandSpec]) -> None:
+        self._command = command
+        self._setup = Setup(command)
+
+    def resolve_log_file(
+        self, args: argparse.Namespace, instance: InstancePaths
     ) -> Path:
         """Resolve the log file for ``server log``.
 
@@ -43,8 +47,8 @@ class LogCommandMixin(LifecycleMixin):
         """
         if args.log_file:
             return Path(args.log_file).expanduser()
-        pid_file = cls._pid_file_for(args, instance)
-        record = read_run_file(run_file_for(pid_file)) or {}
+        pid_file = self._setup.pid_file_for(args, instance)
+        record = RunRecord.for_pid_file(pid_file).read()
         app_log = record.get("app_log_file")
         if app_log:
             return Path(app_log).expanduser()
@@ -55,18 +59,17 @@ class LogCommandMixin(LifecycleMixin):
             return Path(anchor_log_name(name))
         return Path(anchor_log_name(DEFAULT_LOG_FILENAME))
 
-    @classmethod
-    def _log(cls, args: argparse.Namespace) -> int:
+    def follow(self, args: argparse.Namespace) -> int:
         """Tail (and by default follow) the server log with colored levels."""
-        instance, error = cls._instance(args)
+        instance, error = self._setup.instance(args)
         if error:
-            return cls.fail(error)
+            return self._command.fail(error)
         assert instance is not None
-        log_file = cls._resolve_log_file(args, instance)
+        log_file = self.resolve_log_file(args, instance)
         if not log_file.exists():
             print(
                 f"Log file not found: {log_file}\n"
-                f"Start the server first: {cls._hint('start', instance)}\n"
+                f"Start the server first: {self._setup.hint('start', instance)}\n"
                 "To follow the daemon's console log explicitly:\n"
                 f"  llm-router server log --log-file {instance.daemon_log}",
                 file=sys.stderr,

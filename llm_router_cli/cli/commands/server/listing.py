@@ -1,31 +1,34 @@
 """
-The ``server list`` / ``rm-instance`` family lives in setup and listing;
-this module holds the listing side.
+The ``server list`` action: one row per known instance, rendered as a
+table or as JSON for scripts.
 """
 
 from __future__ import annotations
 
-import json
 import argparse
+import json
+
 from typing import Any, Dict
 
-from .instances import (
-    InstancePaths,
-    discover_instances,
-)
-from .pidfile import get_alive_pid
-from .runrecord import read_run_file
-from .status import _paint, _resolve_color, StatusMixin
+from .instances import InstancePaths, discover_instances
+from .pidfile import PidFile
+from .runrecord import RunRecord
+from .setup import Setup
+from .spec import ServerCommandSpec
+from .status import _paint, _resolve_color
 
 
-class ListingMixin(StatusMixin):
+class InstanceListing:
+    """Report every instance that has state on disk (running or not)."""
 
-    @classmethod
-    def _list_entry(cls, instance: InstancePaths) -> Dict[str, Any]:
+    def __init__(self, command: type[ServerCommandSpec]) -> None:
+        self._setup = Setup(command)
+
+    def list_entry(self, instance: InstancePaths) -> Dict[str, Any]:
         """Collect the ``list`` row of *instance* (run record + live PID)."""
-        pid = get_alive_pid(instance.pid_file)
-        record = read_run_file(instance.run_file) or {}
-        env = cls._env_from_record(record)
+        pid = PidFile(instance.pid_file).alive_pid()
+        record = RunRecord(instance.run_file).read()
+        env = self._setup.env_from_record(record)
         return {
             "name": instance.name,
             "status": "running" if pid is not None else "stopped",
@@ -41,10 +44,9 @@ class ListingMixin(StatusMixin):
             or env.get("LLM_ROUTER_MODELS_CONFIG"),
         }
 
-    @classmethod
-    def _list(cls, args: argparse.Namespace) -> int:
+    def show(self, args: argparse.Namespace) -> int:
         """Print every known instance (``--json`` for scripting)."""
-        entries = [cls._list_entry(item) for item in discover_instances()]
+        entries = [self.list_entry(item) for item in discover_instances()]
         if getattr(args, "json", False):
             print(json.dumps(entries, indent=2))
             return 0

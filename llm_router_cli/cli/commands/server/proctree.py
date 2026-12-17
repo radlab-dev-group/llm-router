@@ -6,6 +6,8 @@ tracked walk a stop/reload uses to signal every worker before the master.
 from __future__ import annotations
 
 import os
+import signal
+import sys
 import time
 
 from dataclasses import dataclass
@@ -229,3 +231,85 @@ def _wait_tracked_gone(processes: List[TrackedPid], timeout: float) -> bool:
         time.sleep(_STOP_POLL_INTERVAL)
         remaining = [item for item in remaining if item.still_same()]
     return not remaining
+
+
+class ProcessTree:
+    """
+    Every descendant of a master process, captured once and safe to signal.
+
+    Children of a dying master are reparented to init, so once it exits,
+    nothing links the workers back to it -- the tree has to be captured
+    while the master still lives and acted on through the set held here.
+    """
+
+    def __init__(self, children: List[TrackedPid]) -> None:
+        self._children: Dict[int, TrackedPid] = {
+            child.pid: child for child in children
+        }
+
+    @classmethod
+    def capture(cls, master_pid: int) -> "ProcessTree":
+        """Capture the tree rooted below *master_pid* (it must still live)."""
+        return cls(process_tree(master_pid))
+
+    @property
+    def children(self) -> List[TrackedPid]:
+        """The captured descendants, in capture order."""
+        return list(self._children.values())
+
+    def alive_children(self) -> List[TrackedPid]:
+        """The captured descendants whose PIDs still stand for them."""
+        return [child for child in self._children.values() if child.still_same()]
+
+    def signal(self, sig: int) -> None:
+        """Send *sig* to every captured child, identity-checked first."""
+        for child in self._children.values():
+            _signal_tracked(child, sig)
+
+    def wait_master_gone(self, master_pid: int, timeout: float) -> "ProcessTree":
+        """
+        Poll until *master_pid* exits, absorbing children found on the way.
+
+        The child set is refreshed on every tick, because a worker the master
+        restarts during its shutdown would otherwise be missed by a snapshot
+        taken before the signal went out.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            for entry in process_tree(master_pid):
+                self._children.setdefault(entry.pid, entry)
+            if _has_exited(master_pid) or time.monotonic() >= deadline:
+                return self
+            time.sleep(_STOP_POLL_INTERVAL)
+
+    def stop_orphaned_workers(
+        self, worker_grace: float, kill_grace: float
+    ) -> List[TrackedPid]:
+        """
+        Make the master's workers follow it down; return the unkilleable ones.
+
+        Every fork is signalled directly rather than trusted to receive what
+        the master forwards, because a master that exits immediately never
+        passes the signal on. One that then ignores it is force-killed after
+        *worker_grace*, exactly as the Gunicorn master itself does once its
+        ``graceful_timeout`` runs out: a surviving fork would keep the
+        inherited listening socket -- and with it the port -- bound against
+        the next ``start``.
+        """
+        stragglers = self.alive_children()
+        if not stragglers or _wait_tracked_gone(stragglers, worker_grace):
+            return []
+        stragglers = [item for item in stragglers if item.still_same()]
+        for child in stragglers:
+            print(
+                f"Worker (pid={child.pid}) outlived the master; sending SIGKILL.",
+                file=sys.stderr,
+            )
+            _signal_tracked(child, signal.SIGKILL)
+        _wait_tracked_gone(stragglers, kill_grace)
+        return [item for item in stragglers if item.still_same()]
+
+    @staticmethod
+    def wait_gone(processes: List[TrackedPid], timeout: float) -> bool:
+        """Wait up to *timeout* seconds for every tracked process to die."""
+        return _wait_tracked_gone(processes, timeout)

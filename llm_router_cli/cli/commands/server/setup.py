@@ -1,8 +1,9 @@
 """
-The instance-setup actions: env application, port/config checks and
-``--save-config`` persistence, plus the small shared helpers
-(:meth:`SetupMixin._env_from_record`, :meth:`SetupMixin._rm_instance`)
-every other mixin builds on.
+The instance-setup side of ``server``: resolving the target instance and
+PID file, applying the start environment, the pre-flight port/config
+checks, ``--save-config`` persistence, ``rm-instance`` -- and the shared
+helpers (``env_from_record``, ``hint``, ``scope``) every other action
+builds on.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from .instances import (
     discover_instances,
     resolve_instance,
 )
-from .pidfile import get_alive_pid
+from .pidfile import PidFile
 from .runrecord import (
     read_run_file,
     resolve_instance_app_log,
@@ -44,11 +45,14 @@ from .runrecord import (
 from .spec import ServerCommandSpec
 
 
-class SetupMixin(ServerCommandSpec):
+class Setup:
+    """Resolve and prepare everything an action needs before it acts."""
 
-    @classmethod
-    def _instance(
-        cls, args: argparse.Namespace
+    def __init__(self, command: type[ServerCommandSpec]) -> None:
+        self._command = command
+
+    def instance(
+        self, args: argparse.Namespace
     ) -> Tuple[Optional[InstancePaths], Optional[str]]:
         """Resolve the target instance, or return the validation error."""
         try:
@@ -56,27 +60,31 @@ class SetupMixin(ServerCommandSpec):
         except ValueError as exc:
             return None, str(exc)
 
-    @staticmethod
-    def _pid_file_for(args: argparse.Namespace, instance: InstancePaths) -> Path:
+    def pid_file_for(
+        self, args: argparse.Namespace, instance: InstancePaths
+    ) -> Path:
         """Explicit ``--pid-file`` wins, else the instance's own PID file."""
         explicit = getattr(args, "pid_file", None)
         if explicit:
             return Path(explicit).expanduser()
         return instance.pid_file
 
-    @staticmethod
-    def _hint(command: str, instance: InstancePaths) -> str:
+    def hint(self, verb: str, instance: InstancePaths) -> str:
         """Render a copy-pasteable follow-up command for *instance*."""
         suffix = f" -i {instance.name}" if instance.named else ""
-        return f"llm-router server {command}{suffix}"
+        return f"llm-router server {verb}{suffix}"
 
-    @staticmethod
-    def _scope(instance: InstancePaths) -> str:
+    def scope(
+        self,
+        instance: InstancePaths,
+    ) -> str:
         """Suffix naming a non-default instance in error/hint messages."""
         return "" if not instance.named else f" for instance '{instance.name}'"
 
-    @staticmethod
-    def _all_conflict(args: argparse.Namespace) -> Optional[str]:
+    def all_conflict(
+        self,
+        args: argparse.Namespace,
+    ) -> Optional[str]:
         """Error text when ``--all`` is combined with a single-target option."""
         if getattr(args, "all", False) and (
             getattr(args, "instance", None) or getattr(args, "pid_file", None)
@@ -84,9 +92,8 @@ class SetupMixin(ServerCommandSpec):
             return "--all cannot be combined with --instance or --pid-file"
         return None
 
-    @classmethod
-    def _apply_start_env(
-        cls, args: argparse.Namespace, instance: InstancePaths
+    def apply_start_env(
+        self, args: argparse.Namespace, instance: InstancePaths
     ) -> Optional[str]:
         """
         Build the environment a server for *instance* starts with.
@@ -118,7 +125,7 @@ class SetupMixin(ServerCommandSpec):
         user_log = os.environ.get("LLM_ROUTER_LOG_FILENAME")
         apply_default_env()
         # Explicit CLI flags win over both the defaults and the shell env.
-        os.environ.update(cls.build_env_overrides(args))
+        os.environ.update(self._command.build_env_overrides(args))
 
         if instance.named:
             os.environ["LLM_ROUTER_LOG_FILENAME"] = resolve_instance_app_log(
@@ -129,8 +136,10 @@ class SetupMixin(ServerCommandSpec):
                 os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(instance.metrics_dir)
         return user_log
 
-    @staticmethod
-    def _warn_verbose_requested(args: argparse.Namespace) -> None:
+    def warn_verbose_requested(
+        self,
+        args: argparse.Namespace,
+    ) -> None:
         """Warn (stderr, non-fatal) that a start turns verbose mode on.
 
         ``--verbose`` makes the endpoints log **raw, unmasked** request
@@ -148,8 +157,7 @@ class SetupMixin(ServerCommandSpec):
             file=sys.stderr,
         )
 
-    @staticmethod
-    def _warn_shared_app_log(instance: InstancePaths, log_path: str) -> None:
+    def warn_shared_app_log(self, instance: InstancePaths, log_path: str) -> None:
         """Warn (stderr, non-fatal) when another instance shares *log_path*.
 
         Only a hint: an explicit absolute ``LLM_ROUTER_LOG_FILENAME`` can
@@ -167,7 +175,7 @@ class SetupMixin(ServerCommandSpec):
         for other in others:
             if other.name == instance.name:
                 continue
-            if get_alive_pid(other.pid_file) is None:
+            if PidFile(other.pid_file).alive_pid() is None:
                 continue
             other_log = (read_run_file(other.run_file) or {}).get("app_log_file")
             if not other_log:
@@ -185,9 +193,8 @@ class SetupMixin(ServerCommandSpec):
                 )
                 return
 
-    @staticmethod
-    def _check_start_port(
-        args: argparse.Namespace, instance: InstancePaths
+    def check_start_port(
+        self, args: argparse.Namespace, instance: InstancePaths
     ) -> Optional[str]:
         """Pre-flight bind test of the port the server is about to use."""
         port_value = args.port
@@ -212,8 +219,8 @@ class SetupMixin(ServerCommandSpec):
             f"{instance.config_env}."
         )
 
-    @staticmethod
-    def _models_config_source(
+    def models_config_source(
+        self,
         args: argparse.Namespace,
         instance: InstancePaths,
         shell_models_config: Optional[str],
@@ -233,8 +240,7 @@ class SetupMixin(ServerCommandSpec):
             return "shell environment"
         return "built-in default"
 
-    @classmethod
-    def _models_config_problem(cls, path: str) -> str:
+    def models_config_problem(self, path: str) -> str:
         """
         Explain why the models config at *path* cannot be loaded, or ``""``.
 
@@ -264,9 +270,8 @@ class SetupMixin(ServerCommandSpec):
             return "has no 'active_models' section"
         return ""
 
-    @classmethod
-    def _check_models_config(
-        cls,
+    def check_models_config(
+        self,
         args: argparse.Namespace,
         instance: InstancePaths,
         shell_models_config: Optional[str],
@@ -277,19 +282,19 @@ class SetupMixin(ServerCommandSpec):
         A daemon publishes its PID *before* execing the server, so a missing
         or broken models config would otherwise be reported as a successful
         start with the real failure buried in the daemon log (see
-        :meth:`_models_config_problem` for what counts as loadable).
+        :meth:`models_config_problem` for what counts as loadable).
 
         Returns the error text, or ``None`` when the server can start.
         """
         path = resolve_models_config_path(os.environ)
-        reason = cls._models_config_problem(path)
+        reason = self.models_config_problem(path)
         if not reason:
             return None
 
-        source = cls._models_config_source(args, instance, shell_models_config)
+        source = self.models_config_source(args, instance, shell_models_config)
 
         # Remove instance when no config is found
-        cls._rm_instance(args=args, instance=instance)
+        self.rm_instance(args=args, instance=instance)
 
         return (
             f"models config {reason}: "
@@ -301,8 +306,7 @@ class SetupMixin(ServerCommandSpec):
             "or use --no-config-check to start anyway."
         )
 
-    @classmethod
-    def _save_config(cls, args: argparse.Namespace, instance: InstancePaths) -> None:
+    def save_config(self, args: argparse.Namespace, instance: InstancePaths) -> None:
         """
         Persist this command line's flags into the instance ``config.env``.
 
@@ -315,7 +319,7 @@ class SetupMixin(ServerCommandSpec):
         Everything is best-effort: a state directory that cannot be written
         produces a warning, never a failed start.
         """
-        overrides = cls.build_env_overrides(args)
+        overrides = self._command.build_env_overrides(args)
         values: Dict[str, str] = {}
         for key, value in overrides.items():
             if format_env_value(value) is None:
@@ -354,17 +358,15 @@ class SetupMixin(ServerCommandSpec):
                 f"({len(unchanged)} setting(s))"
             )
 
-    @classmethod
-    def _env_from_record(cls, record: Dict[str, Any]) -> Dict[str, Any]:
+    def env_from_record(self, record: Dict[str, Any]) -> Dict[str, Any]:
         """Best-effort env mapping from *record* (``env`` else ``env_overrides``)."""
         env = record.get("env")
         if env is None:
             env = record.get("env_overrides")
         return dict(env) if isinstance(env, dict) else {}
 
-    @classmethod
-    def _rm_instance(
-        cls, args: argparse.Namespace, instance: Optional[InstancePaths] = None
+    def rm_instance(
+        self, args: argparse.Namespace, instance: Optional[InstancePaths] = None
     ) -> int:
         """Delete a named instance's state directory (must not be running)."""
         try:
@@ -372,22 +374,22 @@ class SetupMixin(ServerCommandSpec):
                 argparse.Namespace(instance=args.name)
             )
         except ValueError as exc:
-            return cls.fail(str(exc))
+            return self._command.fail(str(exc))
 
         if instance.name == DEFAULT_INSTANCE:
-            return cls.fail(
+            return self._command.fail(
                 f"{DEFAULT_INSTANCE} is the built-in instance and cannot "
                 "be removed"
             )
 
-        pid = get_alive_pid(instance.pid_file)
+        pid = PidFile(instance.pid_file).alive_pid()
         if pid is not None:
-            return cls.fail(
+            return self._command.fail(
                 f"instance '{instance.name}' is running (pid={pid}). "
-                f"Stop it first: {cls._hint('stop', instance)}"
+                f"Stop it first: {self.hint('stop', instance)}"
             )
         if not instance.dir.is_dir():
-            return cls.fail(f"no such instance: {instance.name}")
+            return self._command.fail(f"no such instance: {instance.name}")
 
         shutil.rmtree(instance.dir)
         print(f"Removed instance '{instance.name}' ({instance.dir})")

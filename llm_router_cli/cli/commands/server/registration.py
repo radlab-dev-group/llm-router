@@ -19,10 +19,13 @@ from .instances import (
 from .spec import ServerCommandSpec
 
 
-class RegistrationMixin(ServerCommandSpec):
+class Registration:
+    """Wire the ``server`` subparser tree of one command class."""
 
-    @classmethod
-    def _add_pid_file_arg(cls, p: argparse.ArgumentParser) -> None:
+    def __init__(self, command: type[ServerCommandSpec]) -> None:
+        self._command = command
+
+    def _add_pid_file_arg(self, p: argparse.ArgumentParser) -> None:
         p.add_argument(
             "--pid-file",
             default=None,
@@ -32,8 +35,7 @@ class RegistrationMixin(ServerCommandSpec):
             ),
         )
 
-    @classmethod
-    def _add_instance_arg(cls, p: argparse.ArgumentParser) -> None:
+    def _add_instance_arg(self, p: argparse.ArgumentParser) -> None:
         p.add_argument(
             "-i",
             "--instance",
@@ -47,8 +49,7 @@ class RegistrationMixin(ServerCommandSpec):
             ),
         )
 
-    @classmethod
-    def _add_color_arg(cls, p: argparse.ArgumentParser) -> None:
+    def _add_color_arg(self, p: argparse.ArgumentParser) -> None:
         p.add_argument(
             "--color",
             choices=["auto", "always", "never"],
@@ -56,12 +57,11 @@ class RegistrationMixin(ServerCommandSpec):
             help="Colorize output (auto = only on a TTY, default: %(default)s)",
         )
 
-    @classmethod
-    def register_children(
-        cls, subparsers: "argparse._SubParsersAction[Any]"
-    ) -> None:
+    def register(self, subparsers: "argparse._SubParsersAction[Any]") -> None:
         """Register the server sub-commands (incl. list / rm-instance)."""
-        start = subparsers.add_parser(cls.START_NAME, help=cls.START_HELP)
+        start = subparsers.add_parser(
+            self._command.START_NAME, help=self._command.START_HELP
+        )
         start.add_argument(
             "--foreground",
             action="store_true",
@@ -81,7 +81,7 @@ class RegistrationMixin(ServerCommandSpec):
         )
         start.add_argument(
             "--server",
-            choices=cls._SERVER_TYPES,
+            choices=self._command._SERVER_TYPES,
             default=None,
             help="WSGI server engine (default: LLM_ROUTER_SERVER_TYPE or gunicorn)",
         )
@@ -143,7 +143,7 @@ class RegistrationMixin(ServerCommandSpec):
         )
         start.add_argument(
             "--lb-strategy",
-            choices=cls._LB_STRATEGIES,
+            choices=self._command._LB_STRATEGIES,
             default=None,
             help="Routing/balance strategy (LLM_ROUTER_BALANCE_STRATEGY)",
         )
@@ -204,10 +204,12 @@ class RegistrationMixin(ServerCommandSpec):
             default=None,
             help="Auth key-store Redis password (LLM_ROUTER_AUTH_REDIS_PASSWORD)",
         )
-        cls._add_pid_file_arg(start)
-        cls._add_instance_arg(start)
+        self._add_pid_file_arg(start)
+        self._add_instance_arg(start)
 
-        stop = subparsers.add_parser(cls.STOP_NAME, help=cls.STOP_HELP)
+        stop = subparsers.add_parser(
+            self._command.STOP_NAME, help=self._command.STOP_HELP
+        )
         stop.add_argument(
             "--force",
             action="store_true",
@@ -218,10 +220,12 @@ class RegistrationMixin(ServerCommandSpec):
             action="store_true",
             help="Stop every known instance instead of a single one.",
         )
-        cls._add_pid_file_arg(stop)
-        cls._add_instance_arg(stop)
+        self._add_pid_file_arg(stop)
+        self._add_instance_arg(stop)
 
-        reload = subparsers.add_parser(cls.RELOAD_NAME, help=cls.RELOAD_HELP)
+        reload = subparsers.add_parser(
+            self._command.RELOAD_NAME, help=self._command.RELOAD_HELP
+        )
         reload.add_argument(
             "--force",
             action="store_true",
@@ -235,13 +239,15 @@ class RegistrationMixin(ServerCommandSpec):
                 "its workers without a restart (no stop, no new process)."
             ),
         )
-        cls._add_pid_file_arg(reload)
-        cls._add_instance_arg(reload)
+        self._add_pid_file_arg(reload)
+        self._add_instance_arg(reload)
 
-        status = subparsers.add_parser(cls.STATUS_NAME, help=cls.STATUS_HELP)
-        cls._add_pid_file_arg(status)
-        cls._add_instance_arg(status)
-        cls._add_color_arg(status)
+        status = subparsers.add_parser(
+            self._command.STATUS_NAME, help=self._command.STATUS_HELP
+        )
+        self._add_pid_file_arg(status)
+        self._add_instance_arg(status)
+        self._add_color_arg(status)
         status.add_argument(
             "--show-env",
             action="store_true",
@@ -253,7 +259,9 @@ class RegistrationMixin(ServerCommandSpec):
             help="Report every known instance instead of a single one.",
         )
 
-        log = subparsers.add_parser(cls.LOG_NAME, help=cls.LOG_HELP)
+        log = subparsers.add_parser(
+            self._command.LOG_NAME, help=self._command.LOG_HELP
+        )
         log.add_argument(
             "--log-file",
             default=None,
@@ -276,20 +284,22 @@ class RegistrationMixin(ServerCommandSpec):
             action="store_true",
             help="Show the initial tail and exit (no -f style following).",
         )
-        cls._add_pid_file_arg(log)
-        cls._add_color_arg(log)
-        cls._add_instance_arg(log)
+        self._add_pid_file_arg(log)
+        self._add_color_arg(log)
+        self._add_instance_arg(log)
 
-        instances = subparsers.add_parser(cls.LIST_NAME, help=cls.LIST_HELP)
+        instances = subparsers.add_parser(
+            self._command.LIST_NAME, help=self._command.LIST_HELP
+        )
         instances.add_argument(
             "--json",
             action="store_true",
             help="Print the instance list as JSON (for scripting).",
         )
-        cls._add_color_arg(instances)
+        self._add_color_arg(instances)
 
         rm_instance = subparsers.add_parser(
-            cls.RM_INSTANCE_NAME, help=cls.RM_INSTANCE_HELP
+            self._command.RM_INSTANCE_NAME, help=self._command.RM_INSTANCE_HELP
         )
         rm_instance.add_argument(
             "name",
