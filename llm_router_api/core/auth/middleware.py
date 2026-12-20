@@ -418,9 +418,19 @@ class AuthMiddleware:
         if not limit:
             return None
         client_ip = self._get_client_ip(request_obj)
-        result = self._limiter.is_allowed(
-            key_id="__auth_fail__", ip=client_ip, limit=limit
-        )
+        try:
+            result = self._limiter.is_allowed(
+                key_id="__auth_fail__",
+                ip=client_ip,
+                limit=limit,
+            )
+
+        except redis.exceptions.ConnectionError as exc:
+            self.logger.warning(
+                "Authentication failure throttle unavailable: %s",
+                exc,
+            )
+            return None
         if not result.allowed:
             return AuthResult(
                 allowed=False,
