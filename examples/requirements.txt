@@ -6,7 +6,7 @@ llama-index-llms-openai>=0.1.0
 llama-index-embeddings-openai>=0.1.0
 
 # LangChain
-langchain>=0.1.0
+langchain>=1.4.10
 langchain-openai>=0.0.5
 langchain-core>=1.7.7
 langchain-community>=0.0.20
