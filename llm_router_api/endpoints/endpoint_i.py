@@ -1982,7 +1982,7 @@ class EndpointWithHttpRequestI(EndpointI, abc.ABC):
     # ==============================================================================
     # Private helpers
     @staticmethod
-    def _clear_payload(payload: Optional[Dict[str, Any]]) -> Any:
+    def _clear_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         """
         Remove internal‑only keys from the payload before it is sent to the
         downstream model.
