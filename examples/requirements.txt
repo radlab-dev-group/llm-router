@@ -9,7 +9,7 @@ llama-index-embeddings-openai>=0.1.0
 langchain>=0.1.0
 langchain-openai>=0.0.5
 langchain-core>=1.7.7
-langchain-community>=0.0.20
+langchain-community>=0.4.2
 
 # OpenAI SDK (natywne)
 openai>=1.10.0
