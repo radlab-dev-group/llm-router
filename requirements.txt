@@ -18,6 +18,6 @@ python-dateutil
 gnupg
 tqdm
 requests
-pydantic>=2
+pydantic>=2.14.4
 urllib3
 httpx
