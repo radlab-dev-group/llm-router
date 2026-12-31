@@ -15,7 +15,7 @@ langchain-community>=0.4.2
 openai>=3.73.0
 
 # LiteLLM
-litellm>=1.114.1
+litellm>=1.115.1
 
 # Haystack
 haystack-ai>=3.3.0
